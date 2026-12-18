@@ -1,7 +1,7 @@
 import { IdbAdapter } from '../db/idb-adapter.js';
 import { Repo, newId } from '../db/repo.js';
 import { TX_TYPES, PROJECT_STATUS } from '../core/schema.js';
-import { projectSummary, partyLedger } from '../core/calc.js';
+import { projectSummary, partyLedger, finalStatementSummary } from '../core/calc.js';
 import { toPiasters, formatEGP } from '../core/money.js';
 import { buildTransaction, visibleFields } from './txform.js';
 
@@ -139,10 +139,10 @@ route(/^\/project\/(.+)$/, async (m) => {
   const p = await repo.get('projects', id);
   if (!p) return { title: 'غير موجود', view: h('div', { class: 'empty' }, 'المشروع غير موجود.') };
   ls.set('lastProject', id);
-  const [allTx, items, parties, fees] = await Promise.all([repo.list('transactions'), repo.list('items'), repo.list('parties'), repo.list('feeSettings')]);
+  const [allTx, items, parties] = await Promise.all([repo.list('transactions'), repo.list('items'), repo.list('parties')]);
   const txs = allTx.filter((t) => t.projectId === id && !t.archived).sort((a, b) => (b.date || '').localeCompare(a.date || '') || (b.createdAt || '').localeCompare(a.createdAt || ''));
-  const fee = fees.find((x) => x.projectId === id);
-  const s = projectSummary(txs, fee);
+  // الشاشة العادية بالإجمالي فقط؛ النسبة المئوية تُدخل عند قفل الكشف النهائي.
+  const s = projectSummary(txs, null);
   const itemName = Object.fromEntries(items.map((i) => [i.id, i.name]));
   const partyName = Object.fromEntries(parties.map((x) => [x.id, x.name]));
   const v = h('div');
@@ -150,13 +150,12 @@ route(/^\/project\/(.+)$/, async (m) => {
   v.append(h('div', { class: 'card' },
     h('div', { class: 'sub' }, [p.client, p.address].filter(Boolean).join(' • ')),
     h('div', { class: 'row' }, h('span', { class: 'k' }, 'إجمالي التكلفة'), h('span', { class: 'num big' }, money(s.cost))),
-    h('div', { class: 'row' }, h('span', { class: 'k' }, 'أتعاب الإشراف'), h('span', { class: 'num' }, money(s.fee.amount))),
-    h('div', { class: 'row' }, h('span', { class: 'k' }, 'إجمالي حساب العميل'), h('span', { class: 'num' }, money(s.clientTotal))),
     h('div', { class: 'row' }, h('span', { class: 'k' }, 'المحصَّل من العميل'), h('span', { class: 'num pos' }, money(s.collected))),
     h('div', { class: 'row' }, h('span', { class: 'k' }, 'صافي المستحق'), h('span', { class: 'num big' }, money(s.netDue))),
     p.budget != null && h('div', { class: 'row' }, h('span', { class: 'k' }, 'الميزانية التقديرية'), h('span', { class: 'num' }, money(p.budget))),
   ));
   v.append(h('a', { class: 'btn pri', href: `#/tx/new?project=${id}` }, '+ حركة جديدة'));
+  v.append(h('a', { class: 'btn', href: `#/final/${id}` }, 'قفل الكشف النهائي'));
 
   v.append(h('h2', {}, 'الحركات'));
   const list = h('div', { class: 'card' });
@@ -164,30 +163,12 @@ route(/^\/project\/(.+)$/, async (m) => {
   for (const t of txs) {
     list.append(h('a', { class: 'item', href: `#/tx/${t.id}` },
       h('div', {}, h('div', {}, t.description || itemName[t.itemId] || typeLabel(t.type)),
-        h('div', { class: 'sub' }, [t.date, typeLabel(t.type), itemName[t.itemId], partyName[t.partyId]].filter(Boolean).join(' • '))),
+        h('div', { class: 'sub' }, [t.date, typeLabel(t.type), itemName[t.itemId], partyName[t.partyId],
+          (t.details || []).map((d) => [d.desc, d.qty != null ? `${d.qty} م` : ''].filter(Boolean).join(' ')).filter(Boolean).join('، ')].filter(Boolean).join(' • '))),
       h('div', { class: 'num' }, money(t.amount))));
   }
   v.append(list);
 
-  // أتعاب الإشراف
-  const fm = select([['none', 'بدون أتعاب'], ['percent', 'نسبة مئوية'], ['fixed', 'مبلغ ثابت']], fee?.mode || 'none');
-  const pc = h('input', { inputmode: 'decimal', placeholder: 'النسبة %', value: fee?.percentBp != null ? String(fee.percentBp / 100) : '' });
-  const fx = h('input', { inputmode: 'decimal', placeholder: 'المبلغ (ج.م)', value: fee?.fixedAmount != null ? String(fee.fixedAmount / 100) : '' });
-  const fsave = h('button', { class: 'btn' }, 'حفظ إعداد الأتعاب');
-  fsave.addEventListener('click', () => guard(fsave, async () => {
-    const rec = { id: `fee:${id}`, projectId: id, mode: fm.value, excludedItemIds: fee?.excludedItemIds || [] };
-    if (fm.value === 'percent') {
-      const pcv = Number(String(pc.value).replace(/[٠-٩]/g, (d) => '٠١٢٣٤٥٦٧٨٩'.indexOf(d)).replace('٫', '.'));
-      if (!(pcv >= 0 && pcv <= 100) || !pc.value) throw new Error('أدخل نسبة صحيحة بين 0 و 100');
-      rec.percentBp = Math.round(pcv * 100);
-    }
-    if (fm.value === 'fixed') { rec.fixedAmount = toPiasters(fx.value || ''); }
-    await repo.put('feeSettings', rec);
-    toast('تم حفظ إعداد الأتعاب');
-    render();
-  }));
-  v.append(h('h2', {}, 'أتعاب الإشراف والإدارة الفنية للمكتب'),
-    h('div', { class: 'card' }, fm, pc, fx, fsave));
   v.append(h('a', { class: 'btn', href: `#/project-form/${id}` }, 'تعديل بيانات المشروع'));
   return { title: p.name, view: v };
 });
@@ -200,15 +181,19 @@ route(/^\/tx\/(.+)$/, async (m, q) => {
   if (!live.length) return { title: 'حركة جديدة', view: h('div', { class: 'empty' }, 'أضف مشروعاً أولاً.', h('a', { class: 'btn pri', href: '#/project-form' }, '+ مشروع جديد')) };
 
   const st = existing
-    ? { ...existing, desc: existing.description, unitPrice: existing.unitPrice != null ? String(existing.unitPrice / 100) : '', amount: String(existing.amount / 100), pay: existing.paymentStatus, method: existing.paymentMethod, qty: existing.qty != null ? String(existing.qty) : '' }
-    : { id: newId(), projectId: q.get('project') || ls.get('lastProject') || live[0].id, date: today(), type: ls.get('lastType') || 'petty', pay: 'paid', method: 'cash' };
+    ? { ...existing, desc: existing.description, amount: String(existing.amount / 100), pay: existing.paymentStatus, method: existing.paymentMethod,
+        details: (existing.details?.length ? existing.details : (existing.qty != null && existing.unitPrice != null
+          ? [{ desc: existing.description || '', qty: existing.qty, unitPrice: existing.unitPrice, amount: existing.amount }] : []))
+          .map((d) => ({ desc: d.desc || '', qty: d.qty != null ? String(d.qty) : '', price: d.unitPrice != null ? String(d.unitPrice / 100) : '',
+            total: String(d.amount / 100), _edited: !(d.qty != null && d.unitPrice != null && Math.round(d.qty * d.unitPrice) === d.amount) })) }
+    : { id: newId(), projectId: q.get('project') || ls.get('lastProject') || live[0].id, date: today(), type: ls.get('lastType') || 'petty', pay: 'paid', method: 'cash', details: [] };
   let file = null;
   const view = h('div');
 
   function draw() {
     const f = visibleFields(st.type);
     const body = h('div');
-    const bind = (el, key) => { el.addEventListener('input', () => { st[key] = el.value; if (key === 'qty' || key === 'unitPrice') refreshTotal(); }); return el; };
+    const bind = (el, key) => { el.addEventListener('input', () => { st[key] = el.value; }); return el; };
     body.append(field('المشروع', bind(select(live.map((p) => [p.id, p.name]), st.projectId), 'projectId')));
     body.append(field('التاريخ', bind(h('input', { type: 'date', value: st.date }), 'date')));
     const typeSel = select(Object.entries(TX_TYPES).map(([k, d]) => [k, d.label]), st.type);
@@ -227,15 +212,54 @@ route(/^\/tx\/(.+)$/, async (m, q) => {
       });
       body.append(field('البند', sel));
     }
-    if (f.includes('desc')) body.append(field('البيان', bind(h('input', { value: st.desc || '' }), 'desc')));
+    if (f.includes('desc')) body.append(field(f.includes('details') ? 'بيان عام (اختياري)' : 'البيان', bind(h('input', { value: st.desc || '' }), 'desc')));
     let totalEl;
-    if (f.includes('qty')) {
-      body.append(h('div', { class: 'grid' }, field('الكمية', bind(h('input', { inputmode: 'decimal', value: st.qty || '' }), 'qty')),
-        field('سعر الوحدة', bind(h('input', { inputmode: 'decimal', value: st.unitPrice || '' }), 'unitPrice'))));
-      totalEl = h('div', { class: 'row' }, h('span', { class: 'k' }, 'الإجمالي'), h('span', { class: 'num big' }, ''));
-      body.append(totalEl);
+    if (f.includes('details')) {
+      // تفاصيل اختيارية داخل نفس البند: بيان + كام متر + سعر + إجمالي،
+      // ويمكن أكثر من تفصيلة، أو بلا تفاصيل ويُدخل السعر فقط.
+      const box = h('div', { class: 'detail-box' },
+        h('div', { class: 'detail-title' }, 'تفاصيل البند (اختياري)'),
+        h('div', { class: 'hint' }, 'بيان ومتر وسعر، والإجمالي يتحسب تلقائيًا ويمكن تعديله. أو اتركها فاضية واكتب السعر فقط تحت.'));
+      const numAr = (x) => Number(String(x || '').replace(/[٠-٩]/g, (d) => '٠١٢٣٤٥٦٧٨٩'.indexOf(d)).replace('٫', '.'));
+      (st.details || []).forEach((line, i) => {
+        const descIn = h('input', { value: line.desc || '', placeholder: 'البيان: المطبخ، الحمام…' });
+        const qtyIn = h('input', { inputmode: 'decimal', value: line.qty || '', placeholder: 'كام متر' });
+        const priceIn = h('input', { inputmode: 'decimal', value: line.price || '', placeholder: 'سعر المتر' });
+        const totalIn = h('input', { inputmode: 'decimal', value: line.total || '', placeholder: 'الإجمالي' });
+        const sync = () => {
+          line.desc = descIn.value; line.qty = qtyIn.value; line.price = priceIn.value; line.total = totalIn.value;
+          refreshTotal();
+        };
+        const autoTotal = () => {
+          if (!line._edited) {
+            const qv = numAr(qtyIn.value); let pv = 0;
+            try { pv = toPiasters(priceIn.value || ''); } catch {}
+            totalIn.value = qv > 0 && pv > 0 ? String(Math.round(qv * pv) / 100) : '';
+          }
+          sync();
+        };
+        descIn.addEventListener('input', sync);
+        qtyIn.addEventListener('input', autoTotal);
+        priceIn.addEventListener('input', autoTotal);
+        totalIn.addEventListener('input', () => { line._edited = totalIn.value.trim() !== ''; sync(); });
+        const del = h('button', { class: 'del-btn', type: 'button', 'aria-label': 'حذف التفصيلة' }, '✕');
+        del.addEventListener('click', () => { st.details.splice(i, 1); draw(); });
+        box.append(h('div', { class: 'detail-row' },
+          h('div', { class: 'detail-head' }, field('البيان', descIn), del),
+          h('div', { class: 'grid3' }, field('كام متر', qtyIn), field('سعر المتر (ج.م)', priceIn), field('الإجمالي (ج.م)', totalIn))));
+      });
+      const addBtn = h('button', { class: 'btn', type: 'button' }, '+ إضافة تفصيلة (بيان جديد)');
+      addBtn.addEventListener('click', () => { st.details = st.details || []; st.details.push({ desc: '', qty: '', price: '', total: '', _edited: false }); draw(); });
+      box.append(addBtn);
+      totalEl = h('div', { class: 'row' }, h('span', { class: 'k' }, 'إجمالي البند'), h('span', { class: 'num big' }, ''));
+      box.append(totalEl);
+      body.append(box);
     }
-    if (f.includes('amount')) body.append(field('المبلغ (ج.م)', bind(h('input', { inputmode: 'decimal', value: st.amount || '' }), 'amount')));
+    const hasDetailLines = (st.details || []).some((l) => [l.desc, l.qty, l.price, l.total].some((x) => String(x || '').trim() !== ''));
+    if (f.includes('amount') && !(f.includes('details') && hasDetailLines)) {
+      body.append(field(f.includes('details') ? 'السعر فقط دون تفاصيل (ج.م)' : 'المبلغ (ج.م)',
+        bind(h('input', { inputmode: 'decimal', value: st.amount || '' }), 'amount')));
+    }
     if (f.includes('party')) {
       const pOpts = parties.filter((x) => !x.archived).map((x) => [x.id, `${x.name} (${KIND_AR[x.kind]})`]);
       const sel = select([['', 'اختر الطرف'], ...pOpts, ['__new', '+ طرف جديد…']], st.partyId || '');
@@ -295,13 +319,68 @@ route(/^\/tx\/(.+)$/, async (m, q) => {
     refreshTotal();
     function refreshTotal() {
       if (!totalEl) return;
-      const qty = Number(String(st.qty || '').replace(/[٠-٩]/g, (d) => '٠١٢٣٤٥٦٧٨٩'.indexOf(d)));
-      let u = 0; try { u = toPiasters(st.unitPrice || ''); } catch {}
-      totalEl.lastChild.textContent = money(qty > 0 && u > 0 ? Math.round(qty * u) : 0);
+      let sum = 0;
+      for (const l of st.details || []) { try { sum += toPiasters(l.total || ''); } catch {} }
+      totalEl.lastChild.textContent = money(sum);
     }
   }
   draw();
   return { title: existing ? 'تعديل حركة' : 'حركة جديدة', view };
+});
+
+
+// ---------- قفل الكشف النهائي ----------
+// النسبة المئوية تظهر هنا فقط عند القفل وتُضاف على الإجمالي، دون عرض أي مبلغ إضافي منفصل.
+route(/^\/final\/(.+)$/, async (m) => {
+  const id = m[1];
+  const p = await repo.get('projects', id);
+  if (!p) return { title: 'غير موجود', view: h('div', { class: 'empty' }, 'المشروع غير موجود.') };
+  const [allTx, statements] = await Promise.all([repo.list('transactions'), repo.list('statements')]);
+  const txs = allTx.filter((t) => t.projectId === id && !t.archived);
+  const closed = statements.filter((x) => x.projectId === id && x.kind === 'final')
+    .sort((a, b) => b.revision - a.revision)[0];
+  const v = h('div');
+  const pctIn = h('input', { inputmode: 'decimal', placeholder: 'مثال: 10', value: '' });
+  const rows = h('div', { class: 'card' });
+  const pctBp = () => {
+    const n = Number(String(pctIn.value || '').replace(/[٠-٩]/g, (d) => '٠١٢٣٤٥٦٧٨٩'.indexOf(d)).replace('٫', '.'));
+    return pctIn.value.trim() !== '' && Number.isFinite(n) ? Math.round(n * 100) : null;
+  };
+  function drawRows() {
+    const bp = pctBp();
+    let sum;
+    try { sum = finalStatementSummary(txs, bp ?? 0); } catch { sum = finalStatementSummary(txs, 0); }
+    rows.replaceChildren(
+      h('div', { class: 'row' }, h('span', { class: 'k' }, 'إجمالي التكلفة'), h('span', { class: 'num' }, money(sum.cost))),
+      h('div', { class: 'row' }, h('span', { class: 'k' }, 'الإجمالي بعد إضافة النسبة'), h('span', { class: 'num big' }, money(bp == null ? sum.cost : sum.totalAfterProfit))),
+      h('div', { class: 'row' }, h('span', { class: 'k' }, 'المحصَّل من العميل'), h('span', { class: 'num pos' }, money(sum.collected))),
+      h('div', { class: 'row' }, h('span', { class: 'k' }, 'صافي المستحق'), h('span', { class: 'num big' }, money(bp == null ? sum.cost - sum.collected : sum.netDue))),
+    );
+  }
+  pctIn.addEventListener('input', drawRows);
+  const closeBtn = h('button', { class: 'btn pri' }, 'قفل الكشف النهائي واعتماده');
+  closeBtn.addEventListener('click', () => guard(closeBtn, async () => {
+    const bp = pctBp();
+    if (bp == null || bp < 0 || bp > 10000) throw new Error('أدخل النسبة المئوية بين 0 و 100');
+    if (!confirm('قفل الكشف النهائي واعتماده بالنسبة المدخلة؟ سيُحفظ كنسخة ثابتة.')) return;
+    await repo.approveStatement(id, 'final', true, bp);
+    toast('تم قفل الكشف النهائي');
+    render();
+  }));
+  v.append(h('div', { class: 'banner' }, 'اكتب النسبة المئوية وستُضاف على الإجمالي عند قفل الكشف النهائي.'),
+    field('النسبة المئوية المضافة على الإجمالي %', pctIn), rows, closeBtn);
+  drawRows();
+  if (closed) {
+    const sm = closed.summary;
+    v.append(h('h2', {}, `آخر كشف نهائي مقفول (نسخة ${closed.revision})`),
+      h('div', { class: 'card' },
+        h('div', { class: 'row' }, h('span', { class: 'k' }, 'تاريخ القفل'), h('span', {}, new Date(closed.approvedAt).toLocaleString('ar-EG'))),
+        h('div', { class: 'row' }, h('span', { class: 'k' }, 'النسبة المضافة'), h('span', { class: 'num' }, `${(sm.profit?.percentBp ?? 0) / 100}%`)),
+        h('div', { class: 'row' }, h('span', { class: 'k' }, 'الإجمالي النهائي'), h('span', { class: 'num big' }, money(sm.totalAfterProfit ?? sm.clientTotal))),
+        h('div', { class: 'row' }, h('span', { class: 'k' }, 'المحصَّل من العميل'), h('span', { class: 'num pos' }, money(sm.collected))),
+        h('div', { class: 'row' }, h('span', { class: 'k' }, 'صافي المستحق'), h('span', { class: 'num big' }, money(sm.netDue)))));
+  }
+  return { title: 'الكشف النهائي — ' + p.name, view: v };
 });
 
 // ---------- الموردون والمقاولون ----------

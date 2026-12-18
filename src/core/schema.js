@@ -1,16 +1,17 @@
 // تعريفات ثابتة: أنواع الحركات، الحقول الظاهرة لكل نوع، وبنود التشطيب الافتراضية.
+// details = تفاصيل اختيارية داخل البند (بيان + متر + سعر + إجمالي)، وبدونها يُدخل السعر فقط في amount.
 
 // kind: cost = تدخل في تكلفة المشروع وحساب العميل
 //       payment = دفعة لطرف (تخصم من رصيده ولا تدخل التكلفة مرة ثانية)
 //       collection = تحصيل من العميل
 //       adjustment = تسوية في حساب المورد فقط (فرق سعر) لا تظهر للعميل
 export const TX_TYPES = {
-  material:          { label: 'شراء خامات',          kind: 'cost',       fields: ['item', 'desc', 'qty', 'unitPrice', 'party', 'pay'] },
-  labor:             { label: 'مصنعيات',             kind: 'cost',       fields: ['item', 'desc', 'qty', 'unitPrice', 'party', 'pay'] },
-  supply_only:       { label: 'توريد فقط',           kind: 'cost',       fields: ['item', 'desc', 'qty', 'unitPrice', 'party', 'pay'] },
-  install_only:      { label: 'تركيب فقط',           kind: 'cost',       fields: ['item', 'desc', 'qty', 'unitPrice', 'party', 'pay'] },
-  supply_install:    { label: 'توريد وتركيب شامل',   kind: 'cost',       fields: ['item', 'desc', 'qty', 'unitPrice', 'party', 'pay'] },
-  lump_sum:          { label: 'مقطوعية',             kind: 'cost',       fields: ['item', 'desc', 'amount', 'party', 'pay'] },
+  material:          { label: 'شراء خامات',          kind: 'cost',       fields: ['item', 'desc', 'details', 'amount', 'party', 'pay'] },
+  labor:             { label: 'مصنعيات',             kind: 'cost',       fields: ['item', 'desc', 'details', 'amount', 'party', 'pay'] },
+  supply_only:       { label: 'توريد فقط',           kind: 'cost',       fields: ['item', 'desc', 'details', 'amount', 'party', 'pay'] },
+  install_only:      { label: 'تركيب فقط',           kind: 'cost',       fields: ['item', 'desc', 'details', 'amount', 'party', 'pay'] },
+  supply_install:    { label: 'توريد وتركيب شامل',   kind: 'cost',       fields: ['item', 'desc', 'details', 'amount', 'party', 'pay'] },
+  lump_sum:          { label: 'مقطوعية',             kind: 'cost',       fields: ['item', 'desc', 'details', 'amount', 'party', 'pay'] },
   petty:             { label: 'مصروفات ونثريات',     kind: 'cost',       fields: ['desc', 'amount'] },
   admin_other:       { label: 'مصروفات إدارية وأتعاب أخرى', kind: 'cost', fields: ['desc', 'amount', 'party', 'pay'] },
   contractor_payment:{ label: 'دفعة لمقاول أو مورد', kind: 'payment',    fields: ['desc', 'amount', 'party', 'method'] },

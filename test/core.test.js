@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { toPiasters, formatEGP } from '../src/core/money.js';
-import { projectSummary, partyLedger, computeFee } from '../src/core/calc.js';
+import { projectSummary, partyLedger, computeFee, finalStatementSummary } from '../src/core/calc.js';
 import { Repo } from '../src/db/repo.js';
 import { MemoryAdapter } from '../src/db/memory-adapter.js';
 
@@ -125,4 +125,22 @@ test('رفض الحركات غير الصالحة', async () => {
   await assert.rejects(() => repo.put('transactions', { id: 'x', type: 'petty', amount: 10.5, projectId: 'p1' }));
   await assert.rejects(() => repo.put('transactions', { id: 'y', type: 'petty', amount: 100 }));
   await assert.rejects(() => repo.put('transactions', { id: 'z', type: 'nope', amount: 100, projectId: 'p1' }));
+});
+
+test('الكشف النهائي: النسبة تُضاف على الإجمالي عند القفل فقط', async () => {
+  const { repo } = await mk();
+  await repo.put('transactions', tx({ id: 't1', type: 'supply_install', itemId: 'item-7', amount: 1000000,
+    details: [{ desc: 'المطبخ', qty: 3, unitPrice: 300000, amount: 900000 }, { desc: 'الحمام', amount: 100000 }] }));
+  await repo.put('transactions', tx({ id: 'c1', type: 'client_collection', amount: 400000 }));
+  const txs = await repo.list('transactions');
+  // الشاشة العادية: إجمالي بلا أي نسبة مضافة
+  assert.equal(projectSummary(txs, null).clientTotal, 1000000);
+  const fin = finalStatementSummary(txs, 1000); // 10%
+  assert.equal(fin.cost, 1000000);
+  assert.equal(fin.totalAfterProfit, 1100000);
+  assert.equal(fin.netDue, 700000);
+  assert.throws(() => finalStatementSummary(txs, null), /نسبة/);
+  const closed = await repo.approveStatement('p1', 'final', true, 1000);
+  assert.equal(closed.summary.totalAfterProfit, 1100000);
+  assert.equal(closed.summary.profit.percentBp, 1000);
 });

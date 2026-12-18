@@ -68,9 +68,29 @@ export function reclassify(tx, newItemId) {
   return { ...tx, itemId: newItemId };
 }
 
+// الكشف النهائي فقط: الأرباح لا تظهر في الشاشات العادية، وتُحسب عند قفل
+// الكشف النهائي بنسبة مئوية يحددها المستخدم وتُضاف على إجمالي التكلفة.
+export function finalStatementSummary(transactions, profitPercentBp) {
+  if (!Number.isInteger(profitPercentBp) || profitPercentBp < 0 || profitPercentBp > 10000) {
+    throw new Error('أدخل نسبة الأرباح بين 0 و 100');
+  }
+  const base = projectSummary(transactions, null);
+  const profitAmount = Math.round((base.cost * profitPercentBp) / 10000);
+  const totalAfterProfit = base.cost + profitAmount;
+  return {
+    cost: base.cost,
+    profit: { percentBp: profitPercentBp, amount: profitAmount },
+    totalAfterProfit,
+    collected: base.collected,
+    netDue: totalAfterProfit - base.collected,
+  };
+}
+
 // لقطة كشف معتمد: نسخة ثابتة من الأرقام وقت الاعتماد.
-export function buildStatementSnapshot({ project, transactions, feeSetting, kind, revision, now }) {
-  const summary = projectSummary(transactions, feeSetting);
+export function buildStatementSnapshot({ project, transactions, feeSetting, kind, revision, now, profitPercentBp }) {
+  const summary = kind === 'final'
+    ? finalStatementSummary(transactions, profitPercentBp)
+    : projectSummary(transactions, feeSetting);
   return {
     projectId: project.id,
     kind,
