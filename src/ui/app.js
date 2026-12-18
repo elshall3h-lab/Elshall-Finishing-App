@@ -4,7 +4,7 @@ import { TX_TYPES, PROJECT_STATUS, PARTY_KINDS } from '../core/schema.js';
 import { projectSummary, partyLedger, finalStatementSummary, txDiscount, txGross, txNet } from '../core/calc.js';
 import { toPiasters, formatEGP } from '../core/money.js';
 import { buildTransaction, visibleFields } from './txform.js';
-import { buildClientStatement, statementText, statementPdfBlob } from './statement.js';
+import { buildClientStatement, statementText, statementPdfBlob, formatQty } from './statement.js';
 import { buildInternalReport, reportText, reportPdfBlob } from './report.js';
 
 let repo;
@@ -57,10 +57,24 @@ async function guard(btn, fn) {
   btn.disabled = true;
   try { await fn(); } catch (e) { toast(e.message || 'حدث خطأ'); } finally { btn.disabled = false; }
 }
-// بروفة الكشف كما سيظهر للعميل بالضبط: إجمالي نهائي ومحصَّل وصافي فقط،
-// بلا نسبة ولا أرباح ولا أسعار مورد. تُعرض في أي وقت قبل القفل أو الطباعة.
+// بروفة الكشف كما سيظهر للعميل بالضبط: كل بند بتفاصيله (بيان ومتر وسعر
+// وإجمالي) ومجموع كل بند، ثم الإجمالي النهائي والمحصَّل وصافي المستحق.
+// نسبة إشراف المكتب ظاهرة بمبلغها لأنها تُضاف على العميل وتختفي لو صفر،
+// وبلا خصم ولا أرباح ولا أسعار مورد. تُعرض في أي وقت قبل القفل أو الطباعة.
 function statementPaper(st) {
   const row = (k, v, cls = '') => h('div', { class: 'row' }, h('span', { class: 'k' }, k), h('span', { class: 'num ' + cls }, v));
+  const detailTable = (group) => h('div', { class: 'statement-group' },
+    h('div', { class: 'statement-group-head' }, group.name),
+    h('div', { class: 'statement-table' },
+      h('div', { class: 'statement-tr statement-th' },
+        h('span', {}, 'البيان'), h('span', {}, 'كام متر'), h('span', {}, 'السعر'), h('span', {}, 'الإجمالي')),
+      ...group.rows.map((r) => h('div', { class: 'statement-tr' },
+        h('span', { class: 'statement-desc' }, r.desc),
+        h('span', { class: 'num' }, formatQty(r.qty)),
+        h('span', { class: 'num' }, r.unitPrice == null ? '—' : money(r.unitPrice).replace(' ج.م', '')),
+        h('span', { class: 'num statement-amount' }, money(r.amount).replace(' ج.م', ''))))),
+    h('div', { class: 'statement-subtotal' },
+      h('span', {}, `مجموع ${group.name}`), h('span', { class: 'num' }, money(group.subtotal))));
   return h('div', { class: 'paper' },
     h('div', { class: 'paper-head' }, st.title),
     h('div', { class: 'paper-body' },
@@ -68,7 +82,8 @@ function statementPaper(st) {
       st.client && row('العميل', st.client),
       st.address && row('العنوان', st.address),
       row('التاريخ', st.date),
-      ...st.rows.map(([k, v], i) => row(k, money(v), i === 1 ? 'pos' : 'big')),
+      ...(st.groups || []).map(detailTable),
+      ...st.rows.map(([k, v]) => row(k, money(v), k === 'المحصَّل' ? 'pos' : (k === 'الإجمالي النهائي' || k === 'صافي المستحق' ? 'big' : ''))),
       h('div', { class: 'paper-foot' }, 'شكراً لتعاملكم معنا')));
 }
 
@@ -601,17 +616,17 @@ route(/^\/statement-preview\/(.+)$/, async (m) => {
   const id = m[1];
   const p = await repo.get('projects', id);
   if (!p) return { title: 'غير موجود', view: h('div', { class: 'empty' }, 'المشروع غير موجود.') };
-  const [allTx, statements] = await Promise.all([repo.list('transactions'), repo.list('statements')]);
+  const [allTx, statements, items] = await Promise.all([repo.list('transactions'), repo.list('statements'), repo.list('items')]);
   const txs = allTx.filter((t) => t.projectId === id && !t.archived);
   const closed = statements.filter((x) => x.projectId === id && x.kind === 'final')
     .sort((a, b) => b.revision - a.revision)[0];
   const st = closed
-    ? buildClientStatement(p, closed.summary, { revision: closed.revision, date: closed.approvedAt.slice(0, 10) })
-    : buildClientStatement(p, finalStatementSummary(txs, 0), { draft: true });
+    ? buildClientStatement(p, closed.summary, { revision: closed.revision, date: closed.approvedAt.slice(0, 10), transactions: closed.lines || txs, items })
+    : buildClientStatement(p, finalStatementSummary(txs, 0), { draft: true, transactions: txs, items });
   const v = h('div', {},
     h('div', { class: 'banner' }, closed
       ? `دي صورة آخر كشف نهائي مقفول (نسخة ${closed.revision}).`
-      : 'بروفـة للاطلاع في أي وقت قبل القفل. الإجمالي الحالي قبل إضافة النسبة، والنسبة تُحدَّد عند قفل الكشف النهائي ولا تظهر للعميل.'),
+      : 'بروفـة للاطلاع في أي وقت قبل القفل. الإجمالي الحالي قبل نسبة إشراف المكتب، وهي تُحدَّد عند قفل الكشف النهائي وتظهر للعميل بمبلغها.'),
     statementPaper(st),
     h('a', { class: 'btn pri', href: `#/final/${id}` }, closed ? 'قفل كشف جديد / طباعة ومشاركة' : 'قفل الكشف النهائي وطباعته'),
     h('a', { class: 'btn', href: `#/project/${id}` }, 'رجوع للمشروع'));
@@ -619,12 +634,12 @@ route(/^\/statement-preview\/(.+)$/, async (m) => {
 });
 
 // ---------- قفل الكشف النهائي ----------
-// النسبة المئوية تظهر هنا فقط عند القفل وتُضاف على الإجمالي، دون عرض أي مبلغ إضافي منفصل.
+// نسبة إشراف المكتب تُدخل هنا عند القفل وتُضاف على الإجمالي وتظهر للعميل بمبلغها.
 route(/^\/final\/(.+)$/, async (m) => {
   const id = m[1];
   const p = await repo.get('projects', id);
   if (!p) return { title: 'غير موجود', view: h('div', { class: 'empty' }, 'المشروع غير موجود.') };
-  const [allTx, statements] = await Promise.all([repo.list('transactions'), repo.list('statements')]);
+  const [allTx, statements, items] = await Promise.all([repo.list('transactions'), repo.list('statements'), repo.list('items')]);
   const txs = allTx.filter((t) => t.projectId === id && !t.archived);
   const closed = statements.filter((x) => x.projectId === id && x.kind === 'final')
     .sort((a, b) => b.revision - a.revision)[0];
@@ -641,7 +656,8 @@ route(/^\/final\/(.+)$/, async (m) => {
     try { sum = finalStatementSummary(txs, bp ?? 0); } catch { sum = finalStatementSummary(txs, 0); }
     rows.replaceChildren(
       h('div', { class: 'row' }, h('span', { class: 'k' }, 'إجمالي التكلفة'), h('span', { class: 'num' }, money(sum.cost))),
-      h('div', { class: 'row' }, h('span', { class: 'k' }, 'الإجمالي بعد إضافة النسبة'), h('span', { class: 'num big' }, money(bp == null ? sum.cost : sum.totalAfterProfit))),
+      // صفر يعني لا إضافة ولا سطر لنسبة إشراف المكتب.
+      ...(bp === 0 ? [] : [h('div', { class: 'row' }, h('span', { class: 'k' }, 'الإجمالي بعد نسبة إشراف المكتب'), h('span', { class: 'num big' }, money(bp == null ? sum.cost : sum.totalAfterProfit)))]),
       h('div', { class: 'row' }, h('span', { class: 'k' }, 'المحصَّل من العميل'), h('span', { class: 'num pos' }, money(sum.collected))),
       h('div', { class: 'row' }, h('span', { class: 'k' }, 'صافي المستحق'), h('span', { class: 'num big' }, money(bp == null ? sum.cost - sum.collected : sum.netDue))),
     );
@@ -650,34 +666,34 @@ route(/^\/final\/(.+)$/, async (m) => {
   const closeBtn = h('button', { class: 'btn pri' }, 'قفل الكشف النهائي واعتماده');
   closeBtn.addEventListener('click', () => guard(closeBtn, async () => {
     const bp = pctBp();
-    if (bp == null || bp < 0 || bp > 10000) throw new Error('أدخل النسبة المئوية بين 0 و 100');
-    if (!confirm('قفل الكشف النهائي واعتماده بالنسبة المدخلة؟ سيُحفظ كنسخة ثابتة.')) return;
+    if (bp == null || bp < 0 || bp > 10000) throw new Error('أدخل نسبة إشراف المكتب بين 0 و 100');
+    if (!confirm('قفل الكشف النهائي واعتماده بنسبة إشراف المكتب المدخلة؟ سيُحفظ كنسخة ثابتة.')) return;
     await repo.approveStatement(id, 'final', true, bp);
     toast('تم قفل الكشف النهائي');
     render();
   }));
-  v.append(h('div', { class: 'banner' }, 'اكتب النسبة المئوية وستُضاف على الإجمالي عند قفل الكشف النهائي.'),
-    field('النسبة المئوية المضافة على الإجمالي %', pctIn), rows, closeBtn);
+  v.append(h('div', { class: 'banner' }, 'اكتب نسبة إشراف المكتب وستُضاف على إجمالي الكشف النهائي. صفر يعني لا إضافة.'),
+    field('نسبة إشراف المكتب % (صفر = لا إضافة)', pctIn), rows, closeBtn);
   drawRows();
-  // طباعة ومشاركة كشف العميل: الإجمالي النهائي فقط، بلا نسبة ولا أسعار مورد.
+  // طباعة ومشاركة كشف العميل المفصّل بالبنود، بلا نسبة ولا خصم ولا أسعار مورد.
   const clientStatement = () => {
     const bp = pctBp();
-    if (closed && bp == null) return buildClientStatement(p, closed.summary, { revision: closed.revision, date: closed.approvedAt.slice(0, 10) });
-    if (bp == null || bp < 0 || bp > 10000) throw new Error('اكتب النسبة أولًا، أو اقفل الكشف ثم اطبعه');
-    return buildClientStatement(p, finalStatementSummary(txs, bp), { draft: true });
+    if (closed && bp == null) return buildClientStatement(p, closed.summary, { revision: closed.revision, date: closed.approvedAt.slice(0, 10), transactions: closed.lines || txs, items });
+    if (bp == null || bp < 0 || bp > 10000) throw new Error('اكتب نسبة إشراف المكتب أولًا (أو صفر)، أو اقفل الكشف ثم اطبعه');
+    return buildClientStatement(p, finalStatementSummary(txs, bp), { draft: true, transactions: txs, items });
   };
-  // بروفة الكشف لحظيًا أثناء كتابة النسبة، قبل القفل أو الطباعة.
+  // بروفة الكشف لحظيًا أثناء كتابة نسبة إشراف المكتب، قبل القفل أو الطباعة.
   const previewBox = h('div');
   function drawPreview() {
     const bp = pctBp();
     let st;
-    if (closed && bp == null) st = buildClientStatement(p, closed.summary, { revision: closed.revision, date: closed.approvedAt.slice(0, 10) });
-    else if (bp != null && bp >= 0 && bp <= 10000) st = buildClientStatement(p, finalStatementSummary(txs, bp), { draft: true });
-    else st = buildClientStatement(p, finalStatementSummary(txs, 0), { draft: true });
+    if (closed && bp == null) st = buildClientStatement(p, closed.summary, { revision: closed.revision, date: closed.approvedAt.slice(0, 10), transactions: closed.lines || txs, items });
+    else if (bp != null && bp >= 0 && bp <= 10000) st = buildClientStatement(p, finalStatementSummary(txs, bp), { draft: true, transactions: txs, items });
+    else st = buildClientStatement(p, finalStatementSummary(txs, 0), { draft: true, transactions: txs, items });
     previewBox.replaceChildren(h('h2', {}, '👁️ بروفة الكشف كما سيظهر للعميل'), statementPaper(st),
       h('div', { class: 'hint' }, closed && bp == null
         ? 'دي صورة آخر كشف مقفول.'
-        : 'بروفـة للاطلاع فقط قبل القفل؛ النسبة لا تظهر للعميل، والإجمالي النهائي يثبت عند قفل الكشف.'));
+        : 'بروفـة للاطلاع فقط قبل القفل؛ نسبة إشراف المكتب تظهر للعميل بمبلغها، والإجمالي النهائي يثبت عند قفل الكشف.'));
   }
   const sharePdf = async (viaWhatsApp) => {
     const st = clientStatement();
@@ -711,7 +727,9 @@ route(/^\/final\/(.+)$/, async (m) => {
     v.append(h('h2', {}, `آخر كشف نهائي مقفول (نسخة ${closed.revision})`),
       h('div', { class: 'card' },
         h('div', { class: 'row' }, h('span', { class: 'k' }, 'تاريخ القفل'), h('span', {}, new Date(closed.approvedAt).toLocaleString('ar-EG-u-nu-latn'))),
-        h('div', { class: 'row' }, h('span', { class: 'k' }, 'النسبة المضافة'), h('span', { class: 'num' }, `${(sm.profit?.percentBp ?? 0) / 100}%`)),
+        ...((sm.profit?.percentBp ?? 0) > 0
+          ? [h('div', { class: 'row' }, h('span', { class: 'k' }, 'نسبة إشراف المكتب'), h('span', { class: 'num' }, `${sm.profit.percentBp / 100}%`))]
+          : []),
         h('div', { class: 'row' }, h('span', { class: 'k' }, 'الإجمالي النهائي'), h('span', { class: 'num big' }, money(sm.totalAfterProfit ?? sm.clientTotal))),
         h('div', { class: 'row' }, h('span', { class: 'k' }, 'المحصَّل من العميل'), h('span', { class: 'num pos' }, money(sm.collected))),
         h('div', { class: 'row' }, h('span', { class: 'k' }, 'صافي المستحق'), h('span', { class: 'num big' }, money(sm.netDue)))));

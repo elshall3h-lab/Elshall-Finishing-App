@@ -143,6 +143,7 @@ test('الكشف النهائي: النسبة تُضاف على الإجمالي
   const closed = await repo.approveStatement('p1', 'final', true, 1000);
   assert.equal(closed.summary.totalAfterProfit, 1100000);
   assert.equal(closed.summary.profit.percentBp, 1000);
+  assert.equal(closed.lines.find((l) => l.id === 't1').itemName, 'الألوميتال');
 });
 
 test('الخصم يدخل حساب المشروع وحساب الطرف بالصافي، والقديم بلا خصم كما هو', async () => {

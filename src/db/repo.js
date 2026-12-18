@@ -114,13 +114,13 @@ export class Repo {
     if (!confirmed) throw new Error('يلزم تأكيد المستخدم قبل الاعتماد');
     const project = await this.a.get('projects', projectId);
     if (!project) throw new Error('المشروع غير موجود');
-    const all = await this.a.list('transactions');
+    const [all, items] = await Promise.all([this.a.list('transactions'), this.a.list('items')]);
     const txs = all.filter((t) => t.projectId === projectId);
     const fee = (await this.a.list('feeSettings')).find((f) => f.projectId === projectId);
     const prev = (await this.a.list('statements')).filter((s) => s.projectId === projectId && s.kind === kind);
     const revision = prev.reduce((m, s) => Math.max(m, s.revision), 0) + 1;
     await this.backup('before-approve');
-    const snap = buildStatementSnapshot({ project, transactions: txs, feeSetting: fee, kind, revision, now: this.now(), profitPercentBp });
+    const snap = buildStatementSnapshot({ project, transactions: txs, items, feeSetting: fee, kind, revision, now: this.now(), profitPercentBp });
     const rec = { id: `${projectId}:${kind}:${revision}`, ...snap };
     await this.a.put('statements', rec);
     await this._audit('statements', rec.id, 'approve', null, { revision, summary: snap.summary });

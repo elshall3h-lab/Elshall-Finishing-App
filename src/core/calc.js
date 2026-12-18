@@ -79,11 +79,11 @@ export function reclassify(tx, newItemId) {
   return { ...tx, itemId: newItemId };
 }
 
-// الكشف النهائي فقط: الأرباح لا تظهر في الشاشات العادية، وتُحسب عند قفل
-// الكشف النهائي بنسبة مئوية يحددها المستخدم وتُضاف على إجمالي التكلفة.
+// الكشف النهائي فقط: نسبة إشراف المكتب يحددها المستخدم عند القفل وتُضاف على
+// إجمالي التكلفة، أو يخليها صفر فلا إضافة. لا تظهر النسبة نفسها للعميل.
 export function finalStatementSummary(transactions, profitPercentBp) {
   if (!Number.isInteger(profitPercentBp) || profitPercentBp < 0 || profitPercentBp > 10000) {
-    throw new Error('أدخل نسبة الأرباح بين 0 و 100');
+    throw new Error('أدخل نسبة إشراف المكتب بين 0 و 100');
   }
   const base = projectSummary(transactions, null);
   const profitAmount = Math.round((base.cost * profitPercentBp) / 10000);
@@ -99,16 +99,18 @@ export function finalStatementSummary(transactions, profitPercentBp) {
 }
 
 // لقطة كشف معتمد: نسخة ثابتة من الأرقام وقت الاعتماد.
-export function buildStatementSnapshot({ project, transactions, feeSetting, kind, revision, now, profitPercentBp }) {
+export function buildStatementSnapshot({ project, transactions, items = [], feeSetting, kind, revision, now, profitPercentBp }) {
   const summary = kind === 'final'
     ? finalStatementSummary(transactions, profitPercentBp)
     : projectSummary(transactions, feeSetting);
+  const itemName = Object.fromEntries((items || []).map((item) => [item.id, item.name]));
   return {
     projectId: project.id,
     kind,
     revision,
     approvedAt: now,
     summary,
-    lines: transactions.filter(live).map((t) => ({ ...t })),
+    // اسم البند داخل اللقطة حتى يبقى الكشف المقفول ثابتًا لو تغيّر اسم البند بعد القفل.
+    lines: transactions.filter(live).map((t) => ({ ...t, itemName: t.itemName || itemName[t.itemId] || undefined })),
   };
 }
