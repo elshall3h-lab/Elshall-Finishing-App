@@ -59,3 +59,28 @@ test('تفصيلة ناقصة تُرفض برسالة واضحة', () => {
   assert.throws(() => buildTransaction({ ...base, type: 'material', details: [{ desc: 'المطبخ', qty: '3' }] }), /تفصيلة/);
   assert.throws(() => buildTransaction({ ...base, type: 'material' }), /السعر/);
 });
+
+test('خانة الخصم: بند 91025 وخصم 25 يبقى الصافي 91000', () => {
+  const t = buildTransaction({ ...base, type: 'supply_install', itemId: 'item-7', amount: '91025', discount: '25', partyId: 's1', pay: 'credit' });
+  assert.equal(t.grossAmount, 9102500);
+  assert.equal(t.discount, 2500);
+  assert.equal(t.amount, 9100000);
+  const d = buildTransaction({ ...base, type: 'supply_install', discount: '٢٥',
+    details: [{ desc: 'المطبخ', total: '91025' }] });
+  assert.equal(d.amount, 9100000);
+});
+
+test('خصم صفر أو فاضي: لا يُحفظ ولا يظهر', () => {
+  for (const discount of ['', '0', undefined]) {
+    const t = buildTransaction({ ...base, type: 'lump_sum', amount: '1000', discount });
+    assert.equal(t.discount, undefined);
+    assert.equal(t.amount, 100000);
+    assert.equal(t.grossAmount, 100000);
+  }
+});
+
+test('خصم أكبر من البند أو غير صحيح يُرفض', () => {
+  assert.throws(() => buildTransaction({ ...base, type: 'lump_sum', amount: '100', discount: '101' }), /أكبر/);
+  assert.throws(() => buildTransaction({ ...base, type: 'lump_sum', amount: '100', discount: 'abc' }), /الخصم/);
+  assert.throws(() => buildTransaction({ ...base, type: 'lump_sum', amount: '100', discount: '-5' }), /الخصم/);
+});

@@ -144,3 +144,20 @@ test('الكشف النهائي: النسبة تُضاف على الإجمالي
   assert.equal(closed.summary.totalAfterProfit, 1100000);
   assert.equal(closed.summary.profit.percentBp, 1000);
 });
+
+test('الخصم يدخل حساب المشروع وحساب الطرف بالصافي، والقديم بلا خصم كما هو', async () => {
+  const { repo } = await mk();
+  await repo.put('transactions', tx({ id: 't1', type: 'supply_install', itemId: 'item-7',
+    grossAmount: 9102500, discount: 2500, amount: 9100000, partyId: 's1', paymentStatus: 'credit' }));
+  await repo.put('transactions', tx({ id: 't2', type: 'material', itemId: 'item-1', amount: 100000 }));
+  const txs = await repo.list('transactions');
+  const s = projectSummary(txs, null);
+  assert.equal(s.cost, 9200000);
+  assert.equal(s.discountTotal, 2500);
+  assert.deepEqual(partyLedger(txs, 's1'), { due: 9100000, paid: 0, balance: 9100000 });
+  const fin = finalStatementSummary(txs, 1000);
+  assert.equal(fin.cost, 9200000);
+  assert.equal(fin.totalAfterProfit, 10120000);
+  await assert.rejects(() => repo.put('transactions',
+    tx({ id: 'bad', type: 'material', grossAmount: 1000, discount: 100, amount: 1000 })), /الصافي/);
+});

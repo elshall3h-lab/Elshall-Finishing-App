@@ -3,6 +3,15 @@ import { TX_TYPES } from './schema.js';
 const live = (t) => !t.archived;
 const kindOf = (t) => TX_TYPES[t.type]?.kind;
 
+// خصم البند: مبلغ نزّله المستخدم من المورد/الصنايعي/المقاول (مثال: بند
+// 91,025 وخصم 25 فيبقى الصافي 91,000). amount هو الصافي بعد الخصم دائمًا،
+// وgrossAmount هو الإجمالي قبل الخصم. الحركات القديمة بلا خصم: الصافي = amount.
+export const txDiscount = (tx) =>
+  Number.isInteger(tx?.discount) && tx.discount > 0 ? tx.discount : 0;
+export const txGross = (tx) =>
+  Number.isInteger(tx?.grossAmount) ? tx.grossAmount : (tx?.amount || 0) + txDiscount(tx);
+export const txNet = (tx) => txGross(tx) - txDiscount(tx);
+
 // إجمالي المبلغ لحركة: الكمية × سعر الوحدة إن وُجدا، وإلا المبلغ المسجّل.
 export function lineAmount(tx) {
   if (tx.qty != null && tx.unitPrice != null) {
@@ -15,13 +24,14 @@ export function lineAmount(tx) {
 export function projectSummary(transactions, feeSetting) {
   const txs = transactions.filter(live);
   const costs = txs.filter((t) => kindOf(t) === 'cost');
-  const cost = costs.reduce((s, t) => s + t.amount, 0);
+  const cost = costs.reduce((s, t) => s + txNet(t), 0);
+  const discountTotal = costs.reduce((s, t) => s + txDiscount(t), 0);
   const collected = txs
     .filter((t) => kindOf(t) === 'collection')
     .reduce((s, t) => s + t.amount, 0);
   const fee = computeFee(costs, feeSetting);
   const clientTotal = cost + fee.amount;
-  return { cost, fee, clientTotal, collected, netDue: clientTotal - collected };
+  return { cost, discountTotal, fee, clientTotal, collected, netDue: clientTotal - collected };
 }
 
 // أتعاب الإشراف تُحسب عند الطلب ولا تُخزَّن كحركة، فلا يمكن احتسابها مرتين.
@@ -32,7 +42,7 @@ export function computeFee(costTxs, feeSetting) {
   const excluded = new Set(s.excludedItemIds || []);
   const base = costTxs
     .filter((t) => !excluded.has(t.itemId))
-    .reduce((sum, t) => sum + t.amount, 0);
+    .reduce((sum, t) => sum + txNet(t), 0);
   if (s.mode === 'fixed') return { amount: s.fixedAmount || 0, base, mode: 'fixed' };
   if (s.mode === 'percent') {
     const amount = Math.round((base * (s.percentBp || 0)) / 10000);
@@ -51,8 +61,9 @@ export function partyLedger(transactions, partyId) {
   for (const t of txs) {
     const k = kindOf(t);
     if (k === 'cost') {
-      due += t.amount;
-      if (t.paymentStatus === 'paid') paid += t.amount;
+      // المستحق على الطرف هو الصافي بعد خصمه، لا الإجمالي قبل الخصم.
+      due += txNet(t);
+      if (t.paymentStatus === 'paid') paid += txNet(t);
     } else if (k === 'payment') {
       paid += t.amount;
     } else if (k === 'adjustment') {
@@ -79,6 +90,7 @@ export function finalStatementSummary(transactions, profitPercentBp) {
   const totalAfterProfit = base.cost + profitAmount;
   return {
     cost: base.cost,
+    discountTotal: base.discountTotal,
     profit: { percentBp: profitPercentBp, amount: profitAmount },
     totalAfterProfit,
     collected: base.collected,

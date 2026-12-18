@@ -2,11 +2,12 @@
 // لا نسبة، لا مبلغ إضافي منفصل، لا أسعار مورد، لا بنود داخلية.
 import { formatEGP } from '../core/money.js';
 
-export function buildClientStatement(project, summary, { date, revision } = {}) {
+export function buildClientStatement(project, summary, { date, revision, draft = false } = {}) {
   const total = summary.totalAfterProfit ?? summary.clientTotal ?? summary.cost;
   const collected = summary.collected ?? 0;
   return {
-    title: 'الكشف النهائي',
+    title: draft ? 'الكشف النهائي — بروفة' : 'الكشف النهائي',
+    draft,
     projectName: project?.name || '',
     client: project?.client || '',
     address: project?.address || '',

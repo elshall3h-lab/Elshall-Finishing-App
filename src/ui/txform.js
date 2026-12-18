@@ -52,10 +52,11 @@ export function buildTransaction(v) {
   if (v.notes) tx.notes = v.notes.trim();
 
   const lines = (v.details || []).filter(lineHasContent);
+  let gross;
   if (hasDetails(v.type) && lines.length) {
     // تفاصيل داخل البند: إجمالي الحركة = مجموع إجماليات التفاصيل.
     tx.details = lines.map(buildDetail);
-    tx.amount = tx.details.reduce((s, d) => s + d.amount, 0);
+    gross = tx.details.reduce((s, d) => s + d.amount, 0);
   } else if (v.qty != null && String(v.qty).trim() !== '' && v.unitPrice != null && String(v.unitPrice).trim() !== '') {
     // توافق خلفي: حركات قديمة بكمية وسعر وحدة بلا تفاصيل.
     const qty = num(v.qty);
@@ -64,13 +65,25 @@ export function buildTransaction(v) {
     if (!(unit > 0)) throw new Error('أدخل سعر الوحدة');
     tx.qty = qty;
     tx.unitPrice = unit;
-    tx.amount = Math.round(qty * unit);
+    gross = Math.round(qty * unit);
   } else {
     // سعر فقط دون تفاصيل.
     const amount = money(v.amount);
     if (!(amount > 0)) throw new Error(hasDetails(v.type) ? 'أدخل السعر، أو أضف تفاصيل البند' : 'أدخل المبلغ');
-    tx.amount = amount;
+    gross = amount;
   }
+
+  // خانة الخصم: مبلغ يُخصم من إجمالي البند ويظهر الصافي.
+  // لو الخصم صفر أو فاضي لا يُحفظ ولا يظهر أي سطر خصم في أي مكان.
+  let discount = 0;
+  if (f.includes('discount') && v.discount != null && String(v.discount).trim() !== '') {
+    try { discount = toPiasters(v.discount); } catch { throw new Error('أدخل الخصم صحيحًا'); }
+    if (!(discount >= 0)) throw new Error('أدخل الخصم صحيحًا');
+    if (discount > gross) throw new Error('الخصم أكبر من إجمالي البند');
+  }
+  tx.grossAmount = gross;
+  if (discount > 0) tx.discount = discount;
+  tx.amount = gross - discount;
 
   if (f.includes('party')) {
     if (['contractor_payment', 'supplier_adjustment'].includes(v.type) && !v.partyId) {

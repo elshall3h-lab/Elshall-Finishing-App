@@ -165,3 +165,20 @@ h1,h2,.big,.tile .gname,.detail-title{font-weight:700}
 input[type=number],input[inputmode]{direction:ltr;text-align:right;font-variant-numeric:tabular-nums}
 .item>div{min-width:0}
 .item .num,.gate-row .num{flex:0 0 auto}
+
+/* زرار الرئيسية مستقل عن الرجوع + طرف منسدل + مرفقات + بروفة كشف */
+#bar #home{font-size:20px;padding:6px 12px}
+.actions2{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px}
+.actions2 .btn{margin-top:0}
+.party-panel:empty{display:none}
+.hidden-file{display:none}
+.att-list{margin-top:10px}
+.att-row{display:flex;align-items:center;gap:8px;padding:8px 0;border-top:1px solid var(--line)}
+.att-row .att-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px}
+.att-row .mini{flex:0 0 auto;padding:8px 10px}
+.paper{background:#fff;border:1px solid var(--line);border-radius:14px;overflow:hidden;margin-bottom:10px;box-shadow:0 4px 16px rgba(16,24,40,.08)}
+.paper-head{background:var(--pri);color:#fff;text-align:center;font-size:22px;font-weight:800;padding:16px 10px}
+.paper-body{padding:8px 16px 14px}
+.paper-body .row .k{color:var(--mute)}
+.paper-foot{text-align:center;color:var(--mute);font-size:13px;padding-top:12px}
+@media(max-width:360px){.actions2{grid-template-columns:1fr 1fr;gap:6px}.actions2 .btn{font-size:14px;padding:12px 2px}#bar button{padding:8px 9px}}

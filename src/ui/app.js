@@ -1,10 +1,11 @@
 import { IdbAdapter } from '../db/idb-adapter.js';
 import { Repo, newId } from '../db/repo.js';
-import { TX_TYPES, PROJECT_STATUS } from '../core/schema.js';
-import { projectSummary, partyLedger, finalStatementSummary } from '../core/calc.js';
+import { TX_TYPES, PROJECT_STATUS, PARTY_KINDS } from '../core/schema.js';
+import { projectSummary, partyLedger, finalStatementSummary, txDiscount, txGross, txNet } from '../core/calc.js';
 import { toPiasters, formatEGP } from '../core/money.js';
 import { buildTransaction, visibleFields } from './txform.js';
 import { buildClientStatement, statementText, statementPdfBlob } from './statement.js';
+import { buildInternalReport, reportText, reportPdfBlob } from './report.js';
 
 let repo;
 const $ = (id) => document.getElementById(id);
@@ -28,7 +29,8 @@ const money = (p) => formatEGP(p);
 const today = () => new Date().toISOString().slice(0, 10);
 const typeLabel = (t) => TX_TYPES[t]?.label ?? t;
 const STATUS_AR = { active: 'جارٍ', paused: 'متوقف', done: 'منتهٍ', archived: 'مؤرشف' };
-const KIND_AR = { supplier: 'مورد', contractor: 'مقاول', craftsman: 'صنايعي' };
+const KIND_AR = { supplier: 'مورد', craftsman: 'صنايعي', contractor: 'مقاول', other: 'أخرى' };
+const KIND_PLURAL = { supplier: 'الموردون', craftsman: 'الصنايعية', contractor: 'المقاولون', other: 'أطراف أخرى' };
 const prefs = { sound: () => ls.get('sound') !== '0', vib: () => ls.get('vib') !== '0' };
 let audioCtx;
 function feedback(kind = 'tap') {
@@ -55,6 +57,20 @@ async function guard(btn, fn) {
   btn.disabled = true;
   try { await fn(); } catch (e) { toast(e.message || 'حدث خطأ'); } finally { btn.disabled = false; }
 }
+// بروفة الكشف كما سيظهر للعميل بالضبط: إجمالي نهائي ومحصَّل وصافي فقط،
+// بلا نسبة ولا أرباح ولا أسعار مورد. تُعرض في أي وقت قبل القفل أو الطباعة.
+function statementPaper(st) {
+  const row = (k, v, cls = '') => h('div', { class: 'row' }, h('span', { class: 'k' }, k), h('span', { class: 'num ' + cls }, v));
+  return h('div', { class: 'paper' },
+    h('div', { class: 'paper-head' }, st.title),
+    h('div', { class: 'paper-body' },
+      row('المشروع', st.projectName),
+      st.client && row('العميل', st.client),
+      st.address && row('العنوان', st.address),
+      row('التاريخ', st.date),
+      ...st.rows.map(([k, v], i) => row(k, money(v), i === 1 ? 'pos' : 'big')),
+      h('div', { class: 'paper-foot' }, 'شكراً لتعاملكم معنا')));
+}
 
 // ---------- التوجيه ----------
 const routes = [];
@@ -66,7 +82,9 @@ async function render() {
   for (const [re, fn] of routes) {
     const m = re.exec(path);
     if (m) {
-      $('back').textContent = path === '/' ? '⌂ الرئيسية' : '› رجوع';
+      $('back').textContent = '› رجوع';
+      $('back').classList.toggle('hide', path === '/');
+      $('home').classList.toggle('hide', path === '/');
       const out = await fn(m, query);
       $('title').textContent = out.title;
       out.view.classList.add('view'); main.replaceChildren(out.view);
@@ -80,6 +98,8 @@ $('back').addEventListener('click', () => {
   if ((location.hash.replace(/^#/, '') || '/') === '/') return;
   history.length > 1 ? history.back() : (location.hash = '#/');
 });
+// زرار الرئيسية مستقل عن الرجوع: يرجّع للرئيسية من أي شاشة مهما كان العمق.
+$('home').addEventListener('click', () => { location.hash = '#/'; });
 const soundBtn = $('sound');
 const drawSound = () => { soundBtn.textContent = prefs.sound() ? '🔊' : '🔇'; soundBtn.setAttribute('aria-label', prefs.sound() ? 'كتم الصوت' : 'تشغيل الصوت'); };
 soundBtn.addEventListener('click', () => { ls.set('sound', prefs.sound() ? '0' : '1'); drawSound(); feedback('tap'); });
@@ -107,10 +127,10 @@ route(/^\/$/, async () => {
   v.append(h('div', { class: 'grid' },
     tile('#/projects', '🏗️', 'مشروعاتي'),
     tile('#/tx/new', '➕', 'إضافة مصروف', true),
-    tile('#/tx/new?scan=1', '📷', 'تصوير فاتورة'),
+    tile('#/tx/new?scan=1', '🧾', 'فاتورة: تصوير أو رفع'),
     tile('#/items', '🚪', 'بوابة البنود'),
     tile('#/statements', '🧾', 'الكشوف النهائية'),
-    tile('#/parties', '👷', 'الموردون والمقاولون'),
+    tile('#/parties', '👷', 'الأطراف'),
     tile('#/reports', '📊', 'التقارير'),
   ));
   v.append(h('a', { class: 'btn', href: '#/settings' }, 'الإعدادات والنسخ الاحتياطي'));
@@ -120,14 +140,19 @@ route(/^\/reports$/, async () => {
   const [projects, txs, items] = await Promise.all([repo.list('projects'), repo.list('transactions'), repo.list('items')]);
   const v = h('div');
   const byItem = new Map();
-  for (const t of txs.filter((t) => !t.archived && TX_TYPES[t.type]?.kind === 'cost'))
-    byItem.set(t.itemId || '', (byItem.get(t.itemId || '') || 0) + t.amount);
+  const costTxs = txs.filter((t) => !t.archived && TX_TYPES[t.type]?.kind === 'cost');
+  for (const t of costTxs)
+    byItem.set(t.itemId || '', (byItem.get(t.itemId || '') || 0) + txNet(t));
+  const discountTotal = costTxs.reduce((sum, t) => sum + txDiscount(t), 0);
   const itemName = Object.fromEntries(items.map((i) => [i.id, i.name]));
   v.append(h('h2', {}, 'التكلفة حسب البند'));
   const c1 = h('div', { class: 'card' });
   const rows = [...byItem.entries()].sort((a, b) => b[1] - a[1]);
   if (!rows.length) c1.append(h('div', { class: 'empty' }, 'لا توجد تكاليف بعد.'));
   for (const [id, amt] of rows) c1.append(h('div', { class: 'row' }, h('span', { class: 'k' }, itemName[id] || 'بدون بند'), h('span', { class: 'num' }, money(amt))));
+  // سطر الخصم يظهر فقط لو فيه خصم أكبر من صفر.
+  if (discountTotal > 0) c1.append(h('div', { class: 'row' },
+    h('span', { class: 'k' }, 'إجمالي خصومات البنود (داخلي)'), h('span', { class: 'num' }, money(discountTotal))));
   v.append(c1, h('h2', {}, 'حسب المشروع'));
   const c2 = h('div', { class: 'card' });
   for (const p of projects.filter((p) => !p.archived)) {
@@ -138,7 +163,39 @@ route(/^\/reports$/, async () => {
   }
   if (!c2.children.length) c2.append(h('div', { class: 'empty' }, 'لا توجد مشروعات.'));
   v.append(c2);
-  return { title: 'التقارير', view: v };
+  // طباعة/مشاركة التقرير الداخلي: اختيار مستقل تمامًا عن كشف العميل.
+  const internalReport = () => buildInternalReport({
+    byItem: rows.map(([id, amt]) => ({ name: itemName[id] || 'بدون بند', amount: amt })),
+    discountTotal,
+    byProject: projects.filter((p) => !p.archived).map((p) => ({
+      name: p.name,
+      amount: projectSummary(txs.filter((t) => t.projectId === p.id), null).cost,
+    })),
+  });
+  const shareReport = async () => {
+    const rep = internalReport();
+    const blob = await reportPdfBlob(rep);
+    const file = new File([blob], 'تقرير-داخلي-البنود-والتكاليف.pdf', { type: 'application/pdf' });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      await navigator.share({ files: [file], title: rep.title, text: reportText(rep) });
+    } else {
+      const url = URL.createObjectURL(blob);
+      const a = h('a', { href: url, download: file.name }); document.body.append(a); a.click(); a.remove();
+      toast('نزّل ملف PDF التقرير الداخلي');
+    }
+  };
+  const printRepBtn = h('button', { class: 'btn' }, '🖨️ طباعة التقرير الداخلي');
+  printRepBtn.addEventListener('click', () => guard(printRepBtn, async () => {
+    const blob = await reportPdfBlob(internalReport());
+    const url = URL.createObjectURL(blob);
+    const w = window.open(url, '_blank');
+    if (!w) { const a = h('a', { href: url, download: 'تقرير-داخلي-البنود-والتكاليف.pdf' }); document.body.append(a); a.click(); a.remove(); }
+  }));
+  const shareRepBtn = h('button', { class: 'btn pri' }, 'مشاركة PDF داخلي');
+  shareRepBtn.addEventListener('click', () => guard(shareRepBtn, shareReport));
+  v.prepend(h('div', { class: 'banner' }, 'التقارير دي داخلية: اختصار كل بند وتكلفته، منفصلة عن كشف العميل ولا تُرسل له.'),
+    h('div', { class: 'actions2' }, printRepBtn, shareRepBtn));
+  return { title: 'التقارير الداخلية', view: v };
 });
 route(/^\/statements$/, async () => {
   const [projects, statements] = await Promise.all([repo.list('projects'), repo.list('statements')]);
@@ -225,13 +282,16 @@ route(/^\/project\/(.+)$/, async (m) => {
 
   v.append(h('div', { class: 'card' },
     h('div', { class: 'sub' }, [p.client, p.address].filter(Boolean).join(' • ')),
-    h('div', { class: 'row' }, h('span', { class: 'k' }, 'إجمالي التكلفة'), h('span', { class: 'num big' }, money(s.cost))),
+    h('div', { class: 'row' }, h('span', { class: 'k' }, 'إجمالي التكلفة (الصافي)'), h('span', { class: 'num big' }, money(s.cost))),
+    s.discountTotal > 0 && h('div', { class: 'row' }, h('span', { class: 'k' }, 'منها خصومات بنود (داخلي)'), h('span', { class: 'num' }, money(s.discountTotal))),
     h('div', { class: 'row' }, h('span', { class: 'k' }, 'المحصَّل من العميل'), h('span', { class: 'num pos' }, money(s.collected))),
     h('div', { class: 'row' }, h('span', { class: 'k' }, 'صافي المستحق'), h('span', { class: 'num big' }, money(s.netDue))),
     p.budget != null && h('div', { class: 'row' }, h('span', { class: 'k' }, 'الميزانية التقديرية'), h('span', { class: 'num' }, money(p.budget))),
   ));
   v.append(h('a', { class: 'btn pri', href: `#/tx/new?project=${id}` }, '+ حركة جديدة'));
-  v.append(h('a', { class: 'btn', href: `#/final/${id}` }, 'قفل الكشف النهائي'));
+  v.append(h('div', { class: 'actions2' },
+    h('a', { class: 'btn', href: `#/statement-preview/${id}` }, '👁️ بروفة الكشف'),
+    h('a', { class: 'btn', href: `#/final/${id}` }, 'قفل الكشف النهائي')));
 
   v.append(h('h2', {}, 'الحركات'));
   const list = h('div', { class: 'card' });
@@ -240,8 +300,9 @@ route(/^\/project\/(.+)$/, async (m) => {
     list.append(h('a', { class: 'item', href: `#/tx/${t.id}` },
       h('div', {}, h('div', {}, t.description || itemName[t.itemId] || typeLabel(t.type)),
         h('div', { class: 'sub' }, [t.date, typeLabel(t.type), itemName[t.itemId], partyName[t.partyId],
+          txDiscount(t) > 0 ? `قبل الخصم ${money(txGross(t))} • خصم ${money(txDiscount(t))}` : '',
           (t.details || []).map((d) => [d.desc, d.qty != null ? `${d.qty} م` : ''].filter(Boolean).join(' ')).filter(Boolean).join('، ')].filter(Boolean).join(' • '))),
-      h('div', { class: 'num' }, money(t.amount))));
+      h('div', { class: 'num' }, money(txNet(t)))));
   }
   v.append(list);
 
@@ -251,19 +312,23 @@ route(/^\/project\/(.+)$/, async (m) => {
 
 // ---------- نموذج الحركة ----------
 route(/^\/tx\/(.+)$/, async (m, q) => {
-  const [projects, items, parties] = await Promise.all([repo.list('projects'), repo.list('items'), repo.list('parties')]);
+  const [projects, items, parties, allAtts] = await Promise.all([repo.list('projects'), repo.list('items'), repo.list('parties'), repo.list('attachments')]);
   const existing = m[1] === 'new' ? null : await repo.get('transactions', m[1]);
   const live = projects.filter((p) => !p.archived);
   if (!live.length) return { title: 'حركة جديدة', view: h('div', { class: 'empty' }, 'أضف مشروعاً أولاً.', h('a', { class: 'btn pri', href: '#/project-form' }, '+ مشروع جديد')) };
 
   const st = existing
-    ? { ...existing, desc: existing.description, amount: String(existing.amount / 100), pay: existing.paymentStatus, method: existing.paymentMethod,
+    ? { ...existing, desc: existing.description, amount: String(txGross(existing) / 100),
+        discount: txDiscount(existing) > 0 ? String(txDiscount(existing) / 100) : '',
+        pay: existing.paymentStatus, method: existing.paymentMethod,
         details: (existing.details?.length ? existing.details : (existing.qty != null && existing.unitPrice != null
-          ? [{ desc: existing.description || '', qty: existing.qty, unitPrice: existing.unitPrice, amount: existing.amount }] : []))
+          ? [{ desc: existing.description || '', qty: existing.qty, unitPrice: existing.unitPrice, amount: txGross(existing) }] : []))
           .map((d) => ({ desc: d.desc || '', qty: d.qty != null ? String(d.qty) : '', price: d.unitPrice != null ? String(d.unitPrice / 100) : '',
             total: String(d.amount / 100), _edited: !(d.qty != null && d.unitPrice != null && Math.round(d.qty * d.unitPrice) === d.amount) })) }
     : { id: newId(), projectId: q.get('project') || ls.get('lastProject') || live[0].id, date: today(), type: ls.get('lastType') || 'petty', pay: 'paid', method: 'cash', details: [], itemId: q.get('item') || undefined };
-  let file = null;
+  let newFiles = [];
+  // المرفقات القديمة بمفردها (attachmentId) والجديدة بقائمة (attachmentIds) متوافقة معًا.
+  let keepAttIds = existing ? [...new Set([existing.attachmentId, ...(existing.attachmentIds || [])].filter(Boolean))] : [];
   const view = h('div');
 
   function draw() {
@@ -333,49 +398,149 @@ route(/^\/tx\/(.+)$/, async (m, q) => {
     }
     const hasDetailLines = (st.details || []).some((l) => [l.desc, l.qty, l.price, l.total].some((x) => String(x || '').trim() !== ''));
     if (f.includes('amount') && !(f.includes('details') && hasDetailLines)) {
-      body.append(field(f.includes('details') ? 'السعر فقط دون تفاصيل (ج.م)' : 'المبلغ (ج.م)',
-        bind(h('input', { inputmode: 'decimal', value: st.amount || '' }), 'amount')));
+      const amountIn = bind(h('input', { inputmode: 'decimal', value: st.amount || '' }), 'amount');
+      amountIn.addEventListener('input', () => refreshTotal());
+      body.append(field(f.includes('details') ? 'السعر فقط دون تفاصيل (ج.م)' : 'المبلغ (ج.م)', amountIn));
+    }
+    // خانة الخصم: لو نزّلت فلوس من المورد/الصنايعي/المقاول في سعر البند.
+    // مثال: بند 91,025 وخصم 25 يبقى الصافي 91,000. سطر الخصم في الملخص
+    // يظهر فقط لو الخصم أكبر من صفر، ولو صفر أو فاضي يختفي تمامًا.
+    let discountSummary;
+    if (f.includes('discount')) {
+      const discountIn = bind(h('input', { inputmode: 'decimal', value: st.discount || '', placeholder: 'مثال: 25' }), 'discount');
+      discountIn.addEventListener('input', () => refreshTotal());
+      discountSummary = h('div', { class: 'detail-box discount-box' });
+      body.append(
+        field('خصم من المورد / الصنايعي / المقاول (ج.م) — اختياري', discountIn),
+        h('div', { class: 'hint' }, 'لو نزّلت منه فلوس في سعر البند اكتب الخصم هنا، والصافي يتحسب لوحده.'),
+        discountSummary);
     }
     if (f.includes('party')) {
-      const pOpts = parties.filter((x) => !x.archived).map((x) => [x.id, `${x.name} (${KIND_AR[x.kind]})`]);
-      const sel = select([['', 'اختر الطرف'], ...pOpts, ['__new', '+ طرف جديد…']], st.partyId || '');
-      sel.addEventListener('change', async () => {
-        if (sel.value !== '__new') { st.partyId = sel.value; return; }
-        const name = (prompt('اسم المورد أو المقاول') || '').trim();
-        if (!name) { sel.value = st.partyId || ''; return; }
-        const kind = confirm('هل هو مقاول أو صنايعي؟ (موافق = مقاول، إلغاء = مورد)') ? 'contractor' : 'supplier';
-        const rec = await repo.put('parties', { name, kind });
-        parties.push(rec); st.partyId = rec.id; draw();
+      // الطرف من قائمة منسدلة مجمّعة بالنوع، ويقدر يضيف طرفًا جديدًا
+      // أو يعدّل اسم الطرف المختار ونوعه من نفس الشاشة.
+      const liveParties = parties.filter((x) => !x.archived);
+      const sel = h('select', {});
+      sel.append(h('option', { value: '' }, 'اختر الطرف'));
+      for (const kind of PARTY_KINDS) {
+        const group = liveParties.filter((x) => (x.kind || 'other') === kind);
+        if (!group.length) continue;
+        const og = h('optgroup', { label: KIND_PLURAL[kind] });
+        for (const x of group) og.append(h('option', { value: x.id, selected: x.id === st.partyId }, x.name));
+        sel.append(og);
+      }
+      const panel = h('div', { class: 'party-panel' });
+      const editBtn = h('button', { class: 'mini', type: 'button' }, '✏️ تعديل الطرف');
+      const addBtn = h('button', { class: 'mini', type: 'button' }, '+ طرف جديد');
+      const syncEditBtn = () => { editBtn.disabled = !st.partyId; editBtn.style.opacity = st.partyId ? '' : '.45'; };
+      sel.addEventListener('change', () => { st.partyId = sel.value; panel.replaceChildren(); syncEditBtn(); });
+      const openPartyPanel = (party) => {
+        const nameIn = h('input', { value: party?.name || '', placeholder: 'اسم الطرف' });
+        const kindSel = select(PARTY_KINDS.map((k) => [k, KIND_AR[k]]), party?.kind || 'supplier');
+        const phoneIn = h('input', { type: 'tel', value: party?.phone || '', placeholder: 'رقم الهاتف (اختياري)' });
+        const saveParty = h('button', { class: 'btn pri', type: 'button' }, party ? 'حفظ تعديل الطرف' : 'إضافة الطرف واختياره');
+        saveParty.addEventListener('click', () => guard(saveParty, async () => {
+          const name = nameIn.value.trim();
+          if (!name) throw new Error('أدخل اسم الطرف');
+          const rec = await repo.put('parties', { ...(party || {}), name, kind: kindSel.value, phone: phoneIn.value.trim() });
+          const ix = parties.findIndex((x) => x.id === rec.id);
+          if (ix >= 0) parties[ix] = rec; else parties.push(rec);
+          st.partyId = rec.id;
+          toast(party ? 'تم تعديل الطرف' : 'تمت إضافة الطرف');
+          draw();
+        }));
+        const cancelParty = h('button', { class: 'btn', type: 'button' }, 'إلغاء');
+        cancelParty.addEventListener('click', () => panel.replaceChildren());
+        panel.replaceChildren(h('div', { class: 'detail-box' },
+          h('div', { class: 'detail-title' }, party ? 'تعديل الطرف' : 'طرف جديد'),
+          field('اسم الطرف', nameIn),
+          field('نوع الطرف', kindSel),
+          field('رقم الهاتف', phoneIn),
+          h('div', { class: 'actions2' }, saveParty, cancelParty)));
+        nameIn.focus();
+      };
+      addBtn.addEventListener('click', () => openPartyPanel(null));
+      editBtn.addEventListener('click', () => {
+        const party = parties.find((x) => x.id === st.partyId);
+        if (party) openPartyPanel(party);
       });
-      body.append(field('المورد / المقاول / الصنايعي', sel));
+      syncEditBtn();
+      body.append(field('الطرف (مورد / صنايعي / مقاول)', sel),
+        h('div', { class: 'actions2' }, addBtn, editBtn), panel);
     }
     if (f.includes('pay')) body.append(field('حالة الدفع', bind(select([['paid', 'مدفوع'], ['credit', 'آجل (يُسجَّل على الطرف)']], st.pay), 'pay')));
     if (f.includes('method') || (f.includes('pay'))) {
       body.append(field('طريقة الدفع', bind(select([['cash', 'نقداً'], ['transfer', 'تحويل'], ['cheque', 'شيك'], ['wallet', 'محفظة']], st.method || 'cash'), 'method')));
     }
-    if (q.get('scan')) body.append(h('div', { class: 'banner' }, 'صوّر الفاتورة من خانة «صورة الفاتورة» تحت، ثم أكمل البيانات واحفظ.'));
-    const fin = h('input', { type: 'file', accept: 'image/*,application/pdf', capture: 'environment' });
-    fin.addEventListener('change', () => { file = fin.files[0] || null; });
-    body.append(field(existing?.attachmentId ? 'استبدال صورة الفاتورة أو PDF' : 'صورة الفاتورة أو PDF (اختياري)', fin));
-    if (existing?.attachmentId) {
-      const attBtn = h('button', { class: 'btn', type: 'button' }, 'عرض صورة الفاتورة المرفقة');
-      attBtn.addEventListener('click', () => guard(attBtn, async () => {
-        const att = await repo.get('attachments', existing.attachmentId);
-        if (!att?.blob) throw new Error('المرفق غير موجود');
-        const url = URL.createObjectURL(att.blob);
-        window.open(url, '_blank');
-      }));
-      body.append(attBtn);
+    if (q.get('scan')) body.append(h('div', { class: 'banner' }, 'صوّر الفاتورة بالكاميرا، أو ارفع صورة أو ملف PDF من أي مكان في الفون، ثم أكمل البيانات واحفظ.'));
+    // تصوير بالكاميرا، أو رفع صورة/PDF من الملفات أو الصور — أكثر من ملف إن لزم.
+    const attBox = h('div', { class: 'detail-box' },
+      h('div', { class: 'detail-title' }, 'فاتورة الحركة (اختياري)'),
+      h('div', { class: 'hint' }, 'صوّرها دلوقتي، أو ارفع صورة أو ملف فواتير PDF من أي مكان في الفون.'));
+    const fileList = h('div', { class: 'att-list' });
+    const fmtSize = (n) => n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`;
+    const openBlob = (blob) => { const url = URL.createObjectURL(blob); window.open(url, '_blank'); };
+    function drawAttList() {
+      fileList.replaceChildren();
+      for (const attId of keepAttIds) {
+        const att = allAtts.find((a) => a.id === attId);
+        const isPdf = (att?.mime || '').includes('pdf') || /\.pdf$/i.test(att?.name || '');
+        const viewBtn = h('button', { class: 'mini', type: 'button' }, isPdf ? '📄 عرض PDF' : '🖼️ عرض الصورة');
+        viewBtn.addEventListener('click', () => guard(viewBtn, async () => {
+          const rec = att?.blob ? att : await repo.get('attachments', attId);
+          if (!rec?.blob) throw new Error('المرفق غير موجود');
+          openBlob(rec.blob);
+        }));
+        const rmBtn = h('button', { class: 'mini bad', type: 'button' }, 'إزالة');
+        rmBtn.addEventListener('click', () => { keepAttIds = keepAttIds.filter((x) => x !== attId); drawAttList(); });
+        fileList.append(h('div', { class: 'att-row' },
+          h('span', { class: 'att-name' }, att?.name || 'فاتورة مرفقة'), viewBtn, rmBtn));
+      }
+      newFiles.forEach((file, i) => {
+        const isPdf = file.type.includes('pdf') || /\.pdf$/i.test(file.name);
+        const viewBtn = h('button', { class: 'mini', type: 'button' }, isPdf ? '📄 معاينة PDF' : '🖼️ معاينة');
+        viewBtn.addEventListener('click', () => openBlob(file));
+        const rmBtn = h('button', { class: 'mini bad', type: 'button' }, 'إزالة');
+        rmBtn.addEventListener('click', () => { newFiles.splice(i, 1); drawAttList(); });
+        fileList.append(h('div', { class: 'att-row' },
+          h('span', { class: 'att-name' }, `${file.name} (${fmtSize(file.size)})`), viewBtn, rmBtn));
+      });
+      if (!keepAttIds.length && !newFiles.length)
+        fileList.append(h('div', { class: 'hint' }, 'لا توجد فاتورة مرفقة بعد.'));
     }
+    const pickFiles = (input) => {
+      for (const file of input.files) {
+        const ok = file.type.startsWith('image/') || file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
+        if (!ok) { toast(`«${file.name}» ليس صورة ولا PDF`); continue; }
+        if (file.size > 25 * 1048576) { toast(`«${file.name}» أكبر من 25 MB`); continue; }
+        newFiles.push(file);
+      }
+      input.value = '';
+      drawAttList();
+      if (newFiles.length) toast('تم اختيار الملف، سيُحفظ مع الحركة');
+    };
+    const camIn = h('input', { type: 'file', accept: 'image/*', capture: 'environment', class: 'hidden-file' });
+    camIn.addEventListener('change', () => pickFiles(camIn));
+    const upIn = h('input', { type: 'file', accept: 'image/*,application/pdf,.pdf', multiple: true, class: 'hidden-file' });
+    upIn.addEventListener('change', () => pickFiles(upIn));
+    const camBtn = h('button', { class: 'btn', type: 'button' }, '📷 تصوير الفاتورة');
+    camBtn.addEventListener('click', () => camIn.click());
+    const upBtn = h('button', { class: 'btn', type: 'button' }, '📁 رفع صورة أو PDF من الفون');
+    upBtn.addEventListener('click', () => upIn.click());
+    attBox.append(h('div', { class: 'actions2' }, camBtn, upBtn), camIn, upIn, fileList);
+    body.append(attBox);
+    drawAttList();
     body.append(field('ملاحظات (اختياري)', bind(h('textarea', {}, st.notes || ''), 'notes')));
 
     const save = h('button', { class: 'btn pri' }, 'حفظ');
     save.addEventListener('click', () => guard(save, async () => {
       const tx = buildTransaction(st);
-      if (file) {
+      const attIds = [...keepAttIds];
+      for (const file of newFiles) {
         const att = await repo.put('attachments', { id: newId(), transactionId: tx.id, projectId: tx.projectId, name: file.name, mime: file.type, blob: file });
-        tx.attachmentId = att.id;
-      } else if (existing?.attachmentId) tx.attachmentId = existing.attachmentId;
+        attIds.push(att.id);
+      }
+      tx.attachmentIds = attIds;
+      tx.attachmentId = attIds[0] || undefined;
       await repo.put('transactions', tx);
       ls.set('lastProject', tx.projectId);
       toast('تم الحفظ');
@@ -405,16 +570,53 @@ route(/^\/tx\/(.+)$/, async (m, q) => {
     view.replaceChildren(body);
     refreshTotal();
     function refreshTotal() {
-      if (!totalEl) return;
-      let sum = 0;
-      for (const l of st.details || []) { try { sum += toPiasters(l.total || ''); } catch {} }
-      totalEl.lastChild.textContent = money(sum);
+      const detailLines = (st.details || []).filter((l) =>
+        [l.desc, l.qty, l.price, l.total].some((x) => String(x || '').trim() !== ''));
+      let gross = 0;
+      if (detailLines.length) {
+        for (const l of detailLines) { try { gross += toPiasters(l.total || ''); } catch {} }
+      } else {
+        try { gross = toPiasters(st.amount || ''); } catch {}
+      }
+      if (totalEl) totalEl.lastChild.textContent = money(gross);
+      if (!discountSummary) return;
+      let discount = 0;
+      try { discount = String(st.discount || '').trim() === '' ? 0 : toPiasters(st.discount); } catch {}
+      const row = (k, v, cls = '') => h('div', { class: 'row' }, h('span', { class: 'k' }, k), h('span', { class: 'num ' + cls }, v));
+      discountSummary.replaceChildren(
+        row('إجمالي البند قبل الخصم', money(gross)),
+        // إن كان هناك خصم يظهر، ولو مفيش يختفي.
+        ...(discount > 0 ? [row('خصم', money(discount))] : []),
+        row('الصافي بعد الخصم', money(Math.max(0, gross - discount)), 'big'));
     }
   }
   draw();
   return { title: existing ? 'تعديل حركة' : 'حركة جديدة', view };
 });
 
+
+// ---------- بروفة الكشف في أي وقت ----------
+// الاطلاع على شكل الكشف قبل القفل أو الطباعة، دون أي نسبة أو أسعار داخلية.
+route(/^\/statement-preview\/(.+)$/, async (m) => {
+  const id = m[1];
+  const p = await repo.get('projects', id);
+  if (!p) return { title: 'غير موجود', view: h('div', { class: 'empty' }, 'المشروع غير موجود.') };
+  const [allTx, statements] = await Promise.all([repo.list('transactions'), repo.list('statements')]);
+  const txs = allTx.filter((t) => t.projectId === id && !t.archived);
+  const closed = statements.filter((x) => x.projectId === id && x.kind === 'final')
+    .sort((a, b) => b.revision - a.revision)[0];
+  const st = closed
+    ? buildClientStatement(p, closed.summary, { revision: closed.revision, date: closed.approvedAt.slice(0, 10) })
+    : buildClientStatement(p, finalStatementSummary(txs, 0), { draft: true });
+  const v = h('div', {},
+    h('div', { class: 'banner' }, closed
+      ? `دي صورة آخر كشف نهائي مقفول (نسخة ${closed.revision}).`
+      : 'بروفـة للاطلاع في أي وقت قبل القفل. الإجمالي الحالي قبل إضافة النسبة، والنسبة تُحدَّد عند قفل الكشف النهائي ولا تظهر للعميل.'),
+    statementPaper(st),
+    h('a', { class: 'btn pri', href: `#/final/${id}` }, closed ? 'قفل كشف جديد / طباعة ومشاركة' : 'قفل الكشف النهائي وطباعته'),
+    h('a', { class: 'btn', href: `#/project/${id}` }, 'رجوع للمشروع'));
+  return { title: 'بروفـة الكشف — ' + p.name, view: v };
+});
 
 // ---------- قفل الكشف النهائي ----------
 // النسبة المئوية تظهر هنا فقط عند القفل وتُضاف على الإجمالي، دون عرض أي مبلغ إضافي منفصل.
@@ -444,7 +646,7 @@ route(/^\/final\/(.+)$/, async (m) => {
       h('div', { class: 'row' }, h('span', { class: 'k' }, 'صافي المستحق'), h('span', { class: 'num big' }, money(bp == null ? sum.cost - sum.collected : sum.netDue))),
     );
   }
-  pctIn.addEventListener('input', drawRows);
+  pctIn.addEventListener('input', () => { drawRows(); drawPreview(); });
   const closeBtn = h('button', { class: 'btn pri' }, 'قفل الكشف النهائي واعتماده');
   closeBtn.addEventListener('click', () => guard(closeBtn, async () => {
     const bp = pctBp();
@@ -462,8 +664,21 @@ route(/^\/final\/(.+)$/, async (m) => {
     const bp = pctBp();
     if (closed && bp == null) return buildClientStatement(p, closed.summary, { revision: closed.revision, date: closed.approvedAt.slice(0, 10) });
     if (bp == null || bp < 0 || bp > 10000) throw new Error('اكتب النسبة أولًا، أو اقفل الكشف ثم اطبعه');
-    return buildClientStatement(p, finalStatementSummary(txs, bp));
+    return buildClientStatement(p, finalStatementSummary(txs, bp), { draft: true });
   };
+  // بروفة الكشف لحظيًا أثناء كتابة النسبة، قبل القفل أو الطباعة.
+  const previewBox = h('div');
+  function drawPreview() {
+    const bp = pctBp();
+    let st;
+    if (closed && bp == null) st = buildClientStatement(p, closed.summary, { revision: closed.revision, date: closed.approvedAt.slice(0, 10) });
+    else if (bp != null && bp >= 0 && bp <= 10000) st = buildClientStatement(p, finalStatementSummary(txs, bp), { draft: true });
+    else st = buildClientStatement(p, finalStatementSummary(txs, 0), { draft: true });
+    previewBox.replaceChildren(h('h2', {}, '👁️ بروفة الكشف كما سيظهر للعميل'), statementPaper(st),
+      h('div', { class: 'hint' }, closed && bp == null
+        ? 'دي صورة آخر كشف مقفول.'
+        : 'بروفـة للاطلاع فقط قبل القفل؛ النسبة لا تظهر للعميل، والإجمالي النهائي يثبت عند قفل الكشف.'));
+  }
   const sharePdf = async (viaWhatsApp) => {
     const st = clientStatement();
     const blob = await statementPdfBlob(st);
@@ -489,7 +704,8 @@ route(/^\/final\/(.+)$/, async (m) => {
   shareBtn.addEventListener('click', () => guard(shareBtn, () => sharePdf(false)));
   const waBtn = h('button', { class: 'btn wa' }, 'واتساب');
   waBtn.addEventListener('click', () => guard(waBtn, () => sharePdf(true)));
-  v.append(h('div', { class: 'actions' }, printBtn, shareBtn, waBtn));
+  v.append(h('div', { class: 'actions' }, printBtn, shareBtn, waBtn), previewBox);
+  drawPreview();
   if (closed) {
     const sm = closed.summary;
     v.append(h('h2', {}, `آخر كشف نهائي مقفول (نسخة ${closed.revision})`),
@@ -512,7 +728,7 @@ route(/^\/items$/, async () => {
   const grid = h('div', { class: 'grid' });
   for (const i of live) {
     const mine = txs.filter((t) => t.itemId === i.id && !t.archived && TX_TYPES[t.type]?.kind === 'cost');
-    const total = mine.reduce((sum, t) => sum + t.amount, 0);
+    const total = mine.reduce((sum, t) => sum + txNet(t), 0);
     const ICONS = [['ألوميتال','🪟'],['رخام','🪨'],['سيراميك','⬜'],['بورسلين','⬜'],['دهان','🎨'],['كهرب','💡'],['سباك','🚿'],['نجار','🚪'],['أبواب','🚪'],['جبس','🏛️'],['أسقف','🏛️'],['عزل','🛡️'],['حداد','🔩'],['تكييف','❄️'],['زجاج','🪞'],['أرضي','🟫'],['بناء','🧱'],['محارة','🧱'],['تكسير','⛏️'],['نظافة','🧹'],['تسليم','🔑']];
     const icon = (ICONS.find(([k]) => i.name.includes(k)) || [null, '🧱'])[1];
     grid.append(h('a', { class: 'tile gate' + (mine.length ? ' live' : ''), href: `#/item/${i.id}` },
@@ -543,7 +759,7 @@ route(/^\/item\/(.+)$/, async (m) => {
   const partyName = Object.fromEntries(parties.map((x) => [x.id, x.name]));
   const mine = txs.filter((t) => t.itemId === id && !t.archived)
     .sort((a, b) => (b.date || '').localeCompare(a.date || '') || (b.createdAt || '').localeCompare(a.createdAt || ''));
-  const total = mine.filter((t) => TX_TYPES[t.type]?.kind === 'cost').reduce((sum, t) => sum + t.amount, 0);
+  const total = mine.filter((t) => TX_TYPES[t.type]?.kind === 'cost').reduce((sum, t) => sum + txNet(t), 0);
   const v = h('div');
   v.append(h('div', { class: 'stats' },
     h('div', { class: 'stat' }, h('b', {}, String(mine.length)), h('small', {}, 'حركة')),
@@ -565,8 +781,9 @@ route(/^\/item\/(.+)$/, async (m) => {
       h('a', { class: 'item grow', href: `#/tx/${t.id}` },
         h('div', {}, h('div', {}, t.description || typeLabel(t.type)),
           h('div', { class: 'sub' }, [t.date, pn[t.projectId], typeLabel(t.type), partyName[t.partyId]].filter(Boolean).join(' • ')),
-          details.length && h('div', { class: 'sub details-list' }, details.map((d) => h('div', {}, '• ' + d)))),
-        h('div', { class: 'num' }, money(t.amount))),
+          details.length && h('div', { class: 'sub details-list' }, details.map((d) => h('div', {}, '• ' + d))),
+          txDiscount(t) > 0 && h('div', { class: 'sub' }, `قبل الخصم ${money(txGross(t))} • خصم ${money(txDiscount(t))}`)),
+        h('div', { class: 'num' }, money(txNet(t)))),
       h('div', { class: 'gate-actions' },
         h('a', { class: 'mini', href: `#/tx/${t.id}` }, 'تعديل'), archiveBtn)));
   }
@@ -587,20 +804,28 @@ route(/^\/parties$/, async () => {
   const v = h('div');
   const live = parties.filter((p) => !p.archived);
   const c = h('div', { class: 'card' });
-  if (!live.length) c.append(h('div', { class: 'empty' }, 'لا يوجد موردون أو مقاولون بعد.'));
-  for (const p of live) {
-    const l = partyLedger(txs, p.id);
-    c.append(h('a', { class: 'item', href: `#/party/${p.id}` },
-      h('div', {}, h('div', {}, p.name), h('div', { class: 'sub' }, [KIND_AR[p.kind], p.phone].filter(Boolean).join(' • '))),
-      h('div', { class: 'num' }, money(l.balance))));
-  }
-  v.append(c, h('a', { class: 'btn pri', href: '#/party-form' }, '+ مورد أو مقاول جديد'));
-  return { title: 'الموردون والمقاولون', view: v };
+  const drawList = (kind) => {
+    c.replaceChildren();
+    const rows = live.filter((p) => !kind || (p.kind || 'other') === kind);
+    if (!rows.length) c.append(h('div', { class: 'empty' }, 'لا يوجد أطراف في هذا النوع بعد.'));
+    for (const p of rows) {
+      const l = partyLedger(txs, p.id);
+      c.append(h('a', { class: 'item', href: `#/party/${p.id}` },
+        h('div', {}, h('div', {}, p.name), h('div', { class: 'sub' }, [KIND_AR[p.kind] || 'أخرى', p.phone].filter(Boolean).join(' • '))),
+        h('div', { class: 'num' }, money(l.balance))));
+    }
+  };
+  const filter = select([['', 'كل الأطراف'], ...PARTY_KINDS.map((k) => [k, KIND_PLURAL[k]])], '');
+  filter.addEventListener('change', () => drawList(filter.value));
+  drawList('');
+  v.append(field('تصفية حسب نوع الطرف', filter), c,
+    h('a', { class: 'btn pri', href: '#/party-form' }, '+ طرف جديد (مورد / صنايعي / مقاول)'));
+  return { title: 'الأطراف', view: v };
 });
 route(/^\/party-form(?:\/(.+))?$/, async (m) => {
   const p = (m[1] && (await repo.get('parties', m[1]))) || { id: newId(), kind: 'supplier' };
   const name = h('input', { value: p.name || '' }), phone = h('input', { type: 'tel', value: p.phone || '' });
-  const kind = select(Object.entries(KIND_AR), p.kind);
+  const kind = select(PARTY_KINDS.map((k) => [k, KIND_AR[k]]), p.kind || 'supplier');
   const save = h('button', { class: 'btn pri' }, 'حفظ');
   save.addEventListener('click', () => guard(save, async () => {
     if (!name.value.trim()) throw new Error('أدخل الاسم');
@@ -617,7 +842,7 @@ route(/^\/party\/(.+)$/, async (m) => {
   const pn = Object.fromEntries(projects.map((x) => [x.id, x.name]));
   const mine = txs.filter((t) => t.partyId === p.id && !t.archived).sort((a, b) => (b.date || '').localeCompare(a.date || ''));
   const v = h('div', {}, h('div', { class: 'card' },
-    h('div', { class: 'sub' }, [KIND_AR[p.kind], p.phone].filter(Boolean).join(' • ')),
+    h('div', { class: 'sub' }, [KIND_AR[p.kind] || 'أخرى', p.phone].filter(Boolean).join(' • ')),
     h('div', { class: 'row' }, h('span', { class: 'k' }, 'إجمالي المستحقات'), h('span', { class: 'num' }, money(l.due))),
     h('div', { class: 'row' }, h('span', { class: 'k' }, 'إجمالي المدفوعات'), h('span', { class: 'num' }, money(l.paid))),
     h('div', { class: 'row' }, h('span', { class: 'k' }, 'الرصيد المتبقي'), h('span', { class: 'num big' }, money(l.balance)))));
@@ -625,9 +850,10 @@ route(/^\/party\/(.+)$/, async (m) => {
   const c = h('div', { class: 'card' });
   if (!mine.length) c.append(h('div', { class: 'empty' }, 'لا توجد حركات.'));
   for (const t of mine) c.append(h('a', { class: 'item', href: `#/tx/${t.id}` },
-    h('div', {}, h('div', {}, t.description || typeLabel(t.type)), h('div', { class: 'sub' }, [t.date, typeLabel(t.type), pn[t.projectId]].filter(Boolean).join(' • '))),
-    h('div', { class: 'num' }, money(t.amount))));
-  v.append(c, h('a', { class: 'btn', href: `#/party-form/${p.id}` }, 'تعديل البيانات'));
+    h('div', {}, h('div', {}, t.description || typeLabel(t.type)), h('div', { class: 'sub' }, [t.date, typeLabel(t.type), pn[t.projectId],
+      txDiscount(t) > 0 ? `خصم ${money(txDiscount(t))}` : ''].filter(Boolean).join(' • '))),
+    h('div', { class: 'num' }, money(txNet(t)))));
+  v.append(c, h('a', { class: 'btn', href: `#/party-form/${p.id}` }, '✏️ تعديل اسم الطرف وبياناته'));
   return { title: p.name, view: v };
 });
 

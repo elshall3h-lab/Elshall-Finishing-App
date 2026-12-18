@@ -1,9 +1,9 @@
 // عامل الخدمة: الشبكة أولًا لملفات التطبيق حتى يصل التحديث عند القفل والفتح،
 // والكاش احتياطي للعمل بدون إنترنت. البيانات نفسها في IndexedDB وليست هنا.
-const CACHE = 'finishing-shell-iphone-v4';
+const CACHE = 'finishing-shell-iphone-v6';
 const FILES = [
   './', './index.html', './styles.css', './manifest.webmanifest',
-  './src/ui/app.js', './src/ui/txform.js', './src/ui/statement.js',
+  './src/ui/app.js', './src/ui/txform.js', './src/ui/statement.js', './src/ui/report.js',
   './src/core/money.js', './src/core/schema.js', './src/core/calc.js',
   './src/db/repo.js', './src/db/idb-adapter.js',
   './fonts/cairo-arabic-400-normal.woff2', './fonts/cairo-arabic-600-normal.woff2',

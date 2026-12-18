@@ -37,6 +37,15 @@ export class Repo {
       if (!TX_TYPES[rec.type]) throw new Error('نوع الحركة غير معروف');
       if (!rec.projectId) throw new Error('كل حركة يجب أن ترتبط بمشروع');
       if (!Number.isInteger(rec.amount)) throw new Error('المبلغ يجب أن يكون بالقروش (عدد صحيح)');
+      if (rec.discount != null && (!Number.isInteger(rec.discount) || rec.discount < 0)) {
+        throw new Error('الخصم يجب أن يكون مبلغًا صحيحًا بالقروش');
+      }
+      if (rec.grossAmount != null && (!Number.isInteger(rec.grossAmount) || rec.grossAmount < 0)) {
+        throw new Error('إجمالي البند قبل الخصم غير صحيح');
+      }
+      if (rec.grossAmount != null && rec.grossAmount - (rec.discount || 0) !== rec.amount) {
+        throw new Error('الصافي لا يطابق الإجمالي ناقص الخصم');
+      }
       if (TX_TYPES[rec.type].kind === 'cost' && rec.paymentStatus && !['paid', 'credit'].includes(rec.paymentStatus)) {
         throw new Error('حالة الدفع غير صحيحة');
       }
