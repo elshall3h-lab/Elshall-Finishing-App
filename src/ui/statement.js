@@ -1,10 +1,12 @@
-// كشف العميل النهائي بتفاصيل كل بند: البيان والمتر والسعر والإجمالي ومجموع البند.
+// كشف العميل النهائي بتفاصيل كل بند: البيان والكمية بوحدتها (متر/قطعة/
+// عدد/مقطوعية) والسعر والإجمالي ومجموع البند. القديم بلا وحدة يفضل مترًا.
 // مجموع التفاصيل = إجمالي البنود قبل نسبة إشراف المكتب، ثم تظهر النسبة ومبلغها
 // للعميل لأنها تُضاف عليه، ويختفي سطرها لو صفر.
 // الخصم يُوزَّع على التفاصيل دون إظهاره، فلا تظهر أسعار المورد الأصلية ولا الأرباح.
 import { formatEGP } from '../core/money.js';
 import { TX_TYPES } from '../core/schema.js';
 import { txGross, txNet } from '../core/calc.js';
+import { normalizeUnit, qtyUnitText, formatQtyNumber } from '../core/units.js';
 
 const isCost = (tx) => TX_TYPES[tx?.type]?.kind === 'cost';
 const clean = (v) => String(v || '').trim();
@@ -44,6 +46,7 @@ function detailRowsForTx(tx) {
       return {
         desc,
         qty: Number(d.qty) > 0 ? Number(d.qty) : null,
+        unit: normalizeUnit(d.unit),
         sourceUnitPrice: Number(d.unitPrice) > 0 ? Number(d.unitPrice) : null,
         // وزن التفصيلة بالصافي بعد خصم الحركة، دون إظهار الخصم أو الإجمالي قبله.
         weight: Math.max(0, Number(d.amount) || 0) * netFactor,
@@ -54,6 +57,7 @@ function detailRowsForTx(tx) {
   return [{
     desc: txDesc || typeLabel,
     qty: Number(tx.qty) > 0 ? Number(tx.qty) : null,
+    unit: normalizeUnit(tx.unit),
     sourceUnitPrice: Number(tx.unitPrice) > 0 ? Number(tx.unitPrice) : null,
     weight: Math.max(0, net),
   }];
@@ -138,9 +142,8 @@ export function buildClientStatement(project, summary, {
   };
 }
 
-export const formatQty = (qty) => qty == null
-  ? '—'
-  : new Intl.NumberFormat('en-US', { maximumFractionDigits: 3 }).format(qty);
+export const formatQty = formatQtyNumber;
+export const formatQtyUnit = (row) => qtyUnitText(row?.qty, row?.unit);
 
 export function statementText(st) {
   const lines = ['مكتب الشال للتشطيبات المعمارية', st.title, `المشروع: ${st.projectName}`];
@@ -148,9 +151,9 @@ export function statementText(st) {
   if (st.address) lines.push(`العنوان: ${st.address}`);
   lines.push(`التاريخ: ${st.date}`);
   for (const group of st.groups || []) {
-    lines.push('', group.name, 'البيان | كام متر | السعر | الإجمالي');
+    lines.push('', group.name, 'البيان | الكمية | السعر | الإجمالي');
     for (const r of group.rows) {
-      lines.push(`${r.desc} | ${formatQty(r.qty)} | ${r.unitPrice == null ? '—' : formatEGP(r.unitPrice)} | ${formatEGP(r.amount)}`);
+      lines.push(`${r.desc} | ${formatQtyUnit(r)} | ${r.unitPrice == null ? '—' : formatEGP(r.unitPrice)} | ${formatEGP(r.amount)}`);
     }
     lines.push(`مجموع ${group.name}: ${formatEGP(group.subtotal)}`);
   }
@@ -293,7 +296,7 @@ export async function statementPdfBlob(st) {
         x.fillStyle = '#faf7ee'; x.fillRect(M, y, W - M * 2, 54);
         x.fillStyle = '#6b5a2a'; x.font = '700 30px Cairo, Tahoma, sans-serif';
         x.textAlign = 'right'; x.fillText('البيان', W - M - 18, y + 38);
-        x.textAlign = 'center'; x.fillText('كام متر', 745, y + 38);
+        x.textAlign = 'center'; x.fillText('الكمية', 745, y + 38);
         x.fillText('السعر', 525, y + 38);
         x.textAlign = 'left'; x.fillText('الإجمالي', M + 18, y + 38);
         y += block.height;
@@ -303,7 +306,7 @@ export async function statementPdfBlob(st) {
         x.textAlign = 'right';
         block.descLines.forEach((line, i) => x.fillText(line, W - M - 18, y + 42 + i * 46));
         x.textAlign = 'center';
-        x.fillText(formatQty(r.qty), 745, y + 42);
+        x.fillText(formatQtyUnit(r), 745, y + 42);
         x.fillText(r.unitPrice == null ? '—' : moneyText(r.unitPrice), 525, y + 42);
         x.font = '700 34px Cairo, Tahoma, sans-serif';
         x.textAlign = 'left';

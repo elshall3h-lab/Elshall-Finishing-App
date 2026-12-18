@@ -3,8 +3,9 @@ import { Repo, newId } from '../db/repo.js';
 import { TX_TYPES, PROJECT_STATUS, PARTY_KINDS } from '../core/schema.js';
 import { projectSummary, partyLedger, finalStatementSummary, txDiscount, txGross, txNet } from '../core/calc.js';
 import { toPiasters, formatEGP } from '../core/money.js';
-import { buildTransaction, visibleFields } from './txform.js';
-import { buildClientStatement, statementText, statementPdfBlob, formatQty } from './statement.js';
+import { buildTransaction, visibleFields, saveExitHash, saveNewHash } from './txform.js';
+import { buildClientStatement, statementText, statementPdfBlob, formatQtyUnit } from './statement.js';
+import { DETAIL_UNITS, normalizeUnit, qtyLabel, priceLabel, qtyUnitText } from '../core/units.js';
 import { buildInternalReport, reportText, reportPdfBlob } from './report.js';
 
 let repo;
@@ -57,7 +58,8 @@ async function guard(btn, fn) {
   btn.disabled = true;
   try { await fn(); } catch (e) { toast(e.message || 'حدث خطأ'); } finally { btn.disabled = false; }
 }
-// بروفة الكشف كما سيظهر للعميل بالضبط: كل بند بتفاصيله (بيان ومتر وسعر
+// بروفة الكشف كما سيظهر للعميل بالضبط: كل بند بتفاصيله (بيان وكمية
+// بوحدتها متر/قطعة/عدد/مقطوعية وسعر
 // وإجمالي) ومجموع كل بند، ثم الإجمالي النهائي والمحصَّل وصافي المستحق.
 // نسبة إشراف المكتب ظاهرة بمبلغها لأنها تُضاف على العميل وتختفي لو صفر،
 // وبلا خصم ولا أرباح ولا أسعار مورد. تُعرض في أي وقت قبل القفل أو الطباعة.
@@ -67,10 +69,10 @@ function statementPaper(st) {
     h('div', { class: 'statement-group-head' }, group.name),
     h('div', { class: 'statement-table' },
       h('div', { class: 'statement-tr statement-th' },
-        h('span', {}, 'البيان'), h('span', {}, 'كام متر'), h('span', {}, 'السعر'), h('span', {}, 'الإجمالي')),
+        h('span', {}, 'البيان'), h('span', {}, 'الكمية'), h('span', {}, 'السعر'), h('span', {}, 'الإجمالي')),
       ...group.rows.map((r) => h('div', { class: 'statement-tr' },
         h('span', { class: 'statement-desc' }, r.desc),
-        h('span', { class: 'num' }, formatQty(r.qty)),
+        h('span', { class: 'num' }, formatQtyUnit(r)),
         h('span', { class: 'num' }, r.unitPrice == null ? '—' : money(r.unitPrice).replace(' ج.م', '')),
         h('span', { class: 'num statement-amount' }, money(r.amount).replace(' ج.م', ''))))),
     h('div', { class: 'statement-subtotal' },
@@ -159,16 +161,34 @@ route(/^\/reports$/, async () => {
   const [projects, txs, items] = await Promise.all([repo.list('projects'), repo.list('transactions'), repo.list('items')]);
   const v = h('div');
   const byItem = new Map();
+  const unitsByItem = new Map();
   const costTxs = txs.filter((t) => !t.archived && TX_TYPES[t.type]?.kind === 'cost');
-  for (const t of costTxs)
+  for (const t of costTxs) {
     byItem.set(t.itemId || '', (byItem.get(t.itemId || '') || 0) + txNet(t));
+    // كميات كل بند بوحداتها للتقرير الداخلي: أبواب بالقطعة وألوميتال بالمتر.
+    const lines = (t.details || []).length ? t.details
+      : (t.qty != null ? [{ qty: t.qty, unit: t.unit }] : []);
+    for (const d of lines) {
+      const unit = normalizeUnit(d.unit);
+      if (unit !== 'lump' && !(Number(d.qty) > 0)) continue;
+      const key = t.itemId || '';
+      if (!unitsByItem.has(key)) unitsByItem.set(key, new Map());
+      const m = unitsByItem.get(key);
+      m.set(unit, (m.get(unit) || 0) + (unit === 'lump' ? 1 : Number(d.qty)));
+    }
+  }
+  const unitsText = (id) => [...(unitsByItem.get(id) || [])]
+    .map(([unit, qty]) => unit === 'lump' ? (qty > 1 ? `${qty} مقطوعية` : 'مقطوعية') : qtyUnitText(qty, unit))
+    .join('، ');
   const discountTotal = costTxs.reduce((sum, t) => sum + txDiscount(t), 0);
   const itemName = Object.fromEntries(items.map((i) => [i.id, i.name]));
   v.append(h('h2', {}, 'التكلفة حسب البند'));
   const c1 = h('div', { class: 'card' });
   const rows = [...byItem.entries()].sort((a, b) => b[1] - a[1]);
   if (!rows.length) c1.append(h('div', { class: 'empty' }, 'لا توجد تكاليف بعد.'));
-  for (const [id, amt] of rows) c1.append(h('div', { class: 'row' }, h('span', { class: 'k' }, itemName[id] || 'بدون بند'), h('span', { class: 'num' }, money(amt))));
+  for (const [id, amt] of rows) c1.append(h('div', { class: 'row' },
+    h('span', { class: 'k' }, itemName[id] || 'بدون بند', unitsText(id) && h('span', { class: 'sub' }, ` (${unitsText(id)})`)),
+    h('span', { class: 'num' }, money(amt))));
   // سطر الخصم يظهر فقط لو فيه خصم أكبر من صفر.
   if (discountTotal > 0) c1.append(h('div', { class: 'row' },
     h('span', { class: 'k' }, 'إجمالي خصومات البنود (داخلي)'), h('span', { class: 'num' }, money(discountTotal))));
@@ -184,7 +204,7 @@ route(/^\/reports$/, async () => {
   v.append(c2);
   // طباعة/مشاركة التقرير الداخلي: اختيار مستقل تمامًا عن كشف العميل.
   const internalReport = () => buildInternalReport({
-    byItem: rows.map(([id, amt]) => ({ name: itemName[id] || 'بدون بند', amount: amt })),
+    byItem: rows.map(([id, amt]) => ({ name: itemName[id] || 'بدون بند', amount: amt, units: unitsText(id) })),
     discountTotal,
     byProject: projects.filter((p) => !p.archived).map((p) => ({
       name: p.name,
@@ -320,7 +340,7 @@ route(/^\/project\/(.+)$/, async (m) => {
       h('div', {}, h('div', {}, t.description || itemName[t.itemId] || typeLabel(t.type)),
         h('div', { class: 'sub' }, [t.date, typeLabel(t.type), itemName[t.itemId], partyName[t.partyId],
           txDiscount(t) > 0 ? `قبل الخصم ${money(txGross(t))} • خصم ${money(txDiscount(t))}` : '',
-          (t.details || []).map((d) => [d.desc, d.qty != null ? `${d.qty} م` : ''].filter(Boolean).join(' ')).filter(Boolean).join('، ')].filter(Boolean).join(' • '))),
+          (t.details || []).map((d) => [d.desc, qtyUnitText(d.qty, d.unit) !== '—' ? qtyUnitText(d.qty, d.unit) : ''].filter(Boolean).join(' ')).filter(Boolean).join('، ')].filter(Boolean).join(' • '))),
       h('div', { class: 'num' }, money(txNet(t)))));
   }
   v.append(list);
@@ -341,10 +361,12 @@ route(/^\/tx\/(.+)$/, async (m, q) => {
         discount: txDiscount(existing) > 0 ? String(txDiscount(existing) / 100) : '',
         pay: existing.paymentStatus, method: existing.paymentMethod,
         details: (existing.details?.length ? existing.details : (existing.qty != null && existing.unitPrice != null
-          ? [{ desc: existing.description || '', qty: existing.qty, unitPrice: existing.unitPrice, amount: txGross(existing) }] : []))
-          .map((d) => ({ desc: d.desc || '', qty: d.qty != null ? String(d.qty) : '', price: d.unitPrice != null ? String(d.unitPrice / 100) : '',
+          ? [{ desc: existing.description || '', qty: existing.qty, unit: existing.unit, unitPrice: existing.unitPrice, amount: txGross(existing) }] : []))
+          .map((d) => ({ desc: d.desc || '', unit: normalizeUnit(d.unit), qty: d.qty != null ? String(d.qty) : '', price: d.unitPrice != null ? String(d.unitPrice / 100) : '',
             total: String(d.amount / 100), _edited: !(d.qty != null && d.unitPrice != null && Math.round(d.qty * d.unitPrice) === d.amount) })) }
-    : { id: newId(), projectId: q.get('project') || ls.get('lastProject') || live[0].id, date: today(), type: ls.get('lastType') || 'petty', pay: 'paid', method: 'cash', details: [], itemId: q.get('item') || undefined };
+    : { id: newId(), projectId: q.get('project') || ls.get('lastProject') || live[0].id, date: q.get('date') || today(),
+        type: TX_TYPES[q.get('type')] ? q.get('type') : (ls.get('lastType') || 'petty'), pay: 'paid', method: 'cash',
+        details: [], itemId: q.get('item') || undefined, partyId: q.get('party') || undefined };
   let newFiles = [];
   // المرفقات القديمة بمفردها (attachmentId) والجديدة بقائمة (attachmentIds) متوافقة معًا.
   let keepAttIds = existing ? [...new Set([existing.attachmentId, ...(existing.attachmentIds || [])].filter(Boolean))] : [];
@@ -375,16 +397,18 @@ route(/^\/tx\/(.+)$/, async (m, q) => {
     if (f.includes('desc')) body.append(field(f.includes('details') ? 'بيان عام (اختياري)' : 'البيان', bind(h('input', { value: st.desc || '' }), 'desc')));
     let totalEl;
     if (f.includes('details')) {
-      // تفاصيل اختيارية داخل نفس البند: بيان + كام متر + سعر + إجمالي،
-      // ويمكن أكثر من تفصيلة، أو بلا تفاصيل ويُدخل السعر فقط.
+      // تفاصيل اختيارية داخل نفس البند: بيان + كمية بوحدة (متر/قطعة/عدد)
+      // + سعر الوحدة + إجمالي، أو مقطوعية بسعر فقط، أو بلا تفاصيل أصلًا.
       const box = h('div', { class: 'detail-box' },
         h('div', { class: 'detail-title' }, 'تفاصيل البند (اختياري)'),
-        h('div', { class: 'hint' }, 'بيان ومتر وسعر، والإجمالي يتحسب تلقائيًا ويمكن تعديله. أو اتركها فاضية واكتب السعر فقط تحت.'));
+        h('div', { class: 'hint' }, 'اختار الوحدة: متر أو قطعة (زي الأبواب) أو عدد، والإجمالي يتحسب تلقائيًا ويمكن تعديله. أو مقطوعية بسعر فقط، أو اتركها فاضية واكتب السعر فقط تحت.'));
       const numAr = (x) => Number(String(x || '').replace(/[٠-٩]/g, (d) => '٠١٢٣٤٥٦٧٨٩'.indexOf(d)).replace('٫', '.'));
       (st.details || []).forEach((line, i) => {
-        const descIn = h('input', { value: line.desc || '', placeholder: 'البيان: المطبخ، الحمام…' });
-        const qtyIn = h('input', { inputmode: 'decimal', value: line.qty || '', placeholder: 'كام متر' });
-        const priceIn = h('input', { inputmode: 'decimal', value: line.price || '', placeholder: 'سعر المتر' });
+        line.unit = normalizeUnit(line.unit);
+        const descIn = h('input', { value: line.desc || '', placeholder: 'البيان: باب الغرفة، المطبخ…' });
+        const unitSel = select(DETAIL_UNITS, line.unit);
+        const qtyIn = h('input', { inputmode: 'decimal', value: line.qty || '', placeholder: qtyLabel(line.unit) });
+        const priceIn = h('input', { inputmode: 'decimal', value: line.price || '', placeholder: priceLabel(line.unit) });
         const totalIn = h('input', { inputmode: 'decimal', value: line.total || '', placeholder: 'الإجمالي' });
         const sync = () => {
           line.desc = descIn.value; line.qty = qtyIn.value; line.price = priceIn.value; line.total = totalIn.value;
@@ -398,6 +422,11 @@ route(/^\/tx\/(.+)$/, async (m, q) => {
           }
           sync();
         };
+        unitSel.addEventListener('change', () => {
+          line.unit = unitSel.value;
+          if (line.unit === 'lump') { line.qty = ''; line.price = ''; }
+          draw();
+        });
         descIn.addEventListener('input', sync);
         qtyIn.addEventListener('input', autoTotal);
         priceIn.addEventListener('input', autoTotal);
@@ -406,10 +435,13 @@ route(/^\/tx\/(.+)$/, async (m, q) => {
         del.addEventListener('click', () => { st.details.splice(i, 1); draw(); });
         box.append(h('div', { class: 'detail-row' },
           h('div', { class: 'detail-head' }, field('البيان', descIn), del),
-          h('div', { class: 'grid3' }, field('كام متر', qtyIn), field('سعر المتر (ج.م)', priceIn), field('الإجمالي (ج.م)', totalIn))));
+          field('وحدة الكمية', unitSel),
+          line.unit === 'lump'
+            ? field('إجمالي المقطوعية (ج.م)', totalIn)
+            : h('div', { class: 'grid3' }, field(qtyLabel(line.unit), qtyIn), field(`${priceLabel(line.unit)} (ج.م)`, priceIn), field('الإجمالي (ج.م)', totalIn))));
       });
       const addBtn = h('button', { class: 'btn', type: 'button' }, '+ إضافة تفصيلة (بيان جديد)');
-      addBtn.addEventListener('click', () => { st.details = st.details || []; st.details.push({ desc: '', qty: '', price: '', total: '', _edited: false }); draw(); });
+      addBtn.addEventListener('click', () => { st.details = st.details || []; st.details.push({ desc: '', unit: normalizeUnit(st.details.at(-1)?.unit), qty: '', price: '', total: '', _edited: false }); draw(); });
       box.append(addBtn);
       totalEl = h('div', { class: 'row' }, h('span', { class: 'k' }, 'إجمالي البند'), h('span', { class: 'num big' }, ''));
       box.append(totalEl);
@@ -550,22 +582,40 @@ route(/^\/tx\/(.+)$/, async (m, q) => {
     drawAttList();
     body.append(field('ملاحظات (اختياري)', bind(h('textarea', {}, st.notes || ''), 'notes')));
 
-    const save = h('button', { class: 'btn pri' }, 'حفظ');
-    save.addEventListener('click', () => guard(save, async () => {
-      const tx = buildTransaction(st);
-      const attIds = [...keepAttIds];
-      for (const file of newFiles) {
-        const att = await repo.put('attachments', { id: newId(), transactionId: tx.id, projectId: tx.projectId, name: file.name, mime: file.type, blob: file });
-        attIds.push(att.id);
+    // زرارين حفظ: «حفظ وجديد» يفضل في نفس البوابة جاهزًا لحركة جديدة،
+    // و«حفظ وخروج» يخرج لبوابة نفس البند — لا لكل حركات المشروع.
+    // قفل مشترك يمنع تكرار الحفظ عند الضغط المتكرر على أي زرار.
+    const saveNew = h('button', { class: 'btn pri', type: 'button' }, '💾 حفظ وجديد');
+    const saveExit = h('button', { class: 'btn', type: 'button' }, 'حفظ وخروج');
+    let saving = false;
+    const doSave = async (btn, stayNew) => {
+      if (saving) return;
+      saving = true;
+      saveNew.disabled = true; saveExit.disabled = true;
+      try {
+        const tx = buildTransaction(st);
+        const attIds = [...keepAttIds];
+        for (const file of newFiles) {
+          const att = await repo.put('attachments', { id: newId(), transactionId: tx.id, projectId: tx.projectId, name: file.name, mime: file.type, blob: file });
+          attIds.push(att.id);
+        }
+        tx.attachmentIds = attIds;
+        tx.attachmentId = attIds[0] || undefined;
+        await repo.put('transactions', tx);
+        ls.set('lastProject', tx.projectId);
+        ls.set('lastType', tx.type);
+        toast(stayNew ? 'تم الحفظ — حركة جديدة في نفس البوابة' : 'تم الحفظ');
+        const target = stayNew ? saveNewHash(tx) : saveExitHash(tx);
+        if (location.hash === target) render(); else location.hash = target;
+      } catch (e) {
+        toast(e.message || 'حدث خطأ');
+        saving = false;
+        saveNew.disabled = false; saveExit.disabled = false;
       }
-      tx.attachmentIds = attIds;
-      tx.attachmentId = attIds[0] || undefined;
-      await repo.put('transactions', tx);
-      ls.set('lastProject', tx.projectId);
-      toast('تم الحفظ');
-      location.hash = `#/project/${tx.projectId}`;
-    }));
-    body.append(save);
+    };
+    saveNew.addEventListener('click', () => doSave(saveNew, true));
+    saveExit.addEventListener('click', () => doSave(saveExit, false));
+    body.append(h('div', { class: 'actions2 save-actions' }, saveNew, saveExit));
 
     if (existing) {
       if (TX_TYPES[existing.type].kind === 'cost') {
@@ -614,8 +664,40 @@ route(/^\/tx\/(.+)$/, async (m, q) => {
 });
 
 
+// تنزيل/مشاركة PDF كشف العميل أو بروفته بنفس التنسيق واللوجو.
+// واتساب: مشاركة ملف PDF عبر مشاركة النظام إن متاحة، وإلا تنزيل الملف
+// وفتح واتساب بنص الكشف ليُرفق الملف يدويًا.
+async function downloadStatementPdf(st, fileName) {
+  const blob = await statementPdfBlob(st);
+  const url = URL.createObjectURL(blob);
+  const a = h('a', { href: url, download: fileName });
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+  return blob;
+}
+async function shareStatementPdf(st, fileName, viaWhatsApp = false) {
+  const blob = await statementPdfBlob(st);
+  const file = new File([blob], fileName, { type: 'application/pdf' });
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    await navigator.share({ files: [file], title: st.title, text: statementText(st) });
+    return;
+  }
+  const url = URL.createObjectURL(blob);
+  const a = h('a', { href: url, download: fileName });
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+  if (viaWhatsApp) {
+    window.open('https://wa.me/?text=' + encodeURIComponent(statementText(st)), '_blank');
+    toast('نزّل ملف PDF البروفة، أرفقه في واتساب');
+  } else {
+    toast('نزّل ملف PDF البروفة');
+  }
+}
+
 // ---------- بروفة الكشف في أي وقت ----------
-// الاطلاع على شكل الكشف قبل القفل أو الطباعة، دون أي نسبة أو أسعار داخلية.
+// الاطلاع على شكل الكشف قبل القفل أو الطباعة، مع تنزيل/مشاركة PDF البروفة
+// وواتساب في أي وقت. نسبة إشراف المكتب للبروفة اختيارية هنا (لا تُحفظ ولا
+// تقفل الكشف) وتظهر للعميل بمبلغها لو حُدّدت، وتختفي لو صفر أو فارغة.
 route(/^\/statement-preview\/(.+)$/, async (m) => {
   const id = m[1];
   const p = await repo.get('projects', id);
@@ -624,16 +706,47 @@ route(/^\/statement-preview\/(.+)$/, async (m) => {
   const txs = allTx.filter((t) => t.projectId === id && !t.archived);
   const closed = statements.filter((x) => x.projectId === id && x.kind === 'final')
     .sort((a, b) => b.revision - a.revision)[0];
-  const st = closed
-    ? buildClientStatement(p, closed.summary, { revision: closed.revision, date: closed.approvedAt.slice(0, 10), transactions: closed.lines || txs, items })
-    : buildClientStatement(p, finalStatementSummary(txs, 0), { draft: true, transactions: txs, items });
+  const pctIn = h('input', { inputmode: 'decimal', placeholder: 'مثال: 10 — فارغ أو صفر = لا إضافة', value: '' });
+  const pctBp = () => {
+    const raw = String(pctIn.value || '').trim();
+    if (raw === '') return 0;
+    const n = Number(raw.replace(/[٠-٩]/g, (d) => '٠١٢٣٤٥٦٧٨٩'.indexOf(d)).replace('٫', '.'));
+    return Number.isFinite(n) ? Math.round(n * 100) : null;
+  };
+  const previewStatement = () => {
+    if (closed) return buildClientStatement(p, closed.summary, { revision: closed.revision, date: closed.approvedAt.slice(0, 10), transactions: closed.lines || txs, items });
+    const bp = pctBp();
+    if (bp == null || bp < 0 || bp > 10000) throw new Error('أدخل نسبة إشراف المكتب بين 0 و 100، أو اتركها فارغة');
+    return buildClientStatement(p, finalStatementSummary(txs, bp), { draft: true, transactions: txs, items });
+  };
+  const paperBox = h('div');
+  const drawPaper = () => {
+    let st;
+    try { st = previewStatement(); }
+    catch { st = buildClientStatement(p, finalStatementSummary(txs, 0), { draft: true, transactions: txs, items }); }
+    paperBox.replaceChildren(statementPaper(st));
+  };
+  pctIn.addEventListener('input', drawPaper);
+  const fileName = () => `${closed ? 'الكشف-النهائي' : 'بروفـة-الكشف'}-${p.name}.pdf`;
+  const downloadBtn = h('button', { class: 'btn' }, '⬇️ تنزيل PDF البروفة');
+  downloadBtn.addEventListener('click', () => guard(downloadBtn, async () => {
+    await downloadStatementPdf(previewStatement(), fileName());
+    toast('نزّل ملف PDF البروفة');
+  }));
+  const shareBtn = h('button', { class: 'btn pri' }, 'مشاركة PDF');
+  shareBtn.addEventListener('click', () => guard(shareBtn, () => shareStatementPdf(previewStatement(), fileName(), false)));
+  const waBtn = h('button', { class: 'btn wa' }, 'واتساب');
+  waBtn.addEventListener('click', () => guard(waBtn, () => shareStatementPdf(previewStatement(), fileName(), true)));
   const v = h('div', {},
     h('div', { class: 'banner' }, closed
-      ? `دي صورة آخر كشف نهائي مقفول (نسخة ${closed.revision}).`
-      : 'بروفـة للاطلاع في أي وقت قبل القفل. الإجمالي الحالي قبل نسبة إشراف المكتب، وهي تُحدَّد عند قفل الكشف النهائي وتظهر للعميل بمبلغها.'),
-    statementPaper(st),
+      ? `دي صورة آخر كشف نهائي مقفول (نسخة ${closed.revision})، وتقدر تنزّله أو تشاركه PDF وواتساب.`
+      : 'بروفـة في أي وقت قبل القفل: تقدر تنزّلها أو تشاركها PDF وواتساب. اكتب نسبة إشراف المكتب لو عايزها تظهر بمبلغها في البروفة، وسيبها فارغة أو صفر لو لسه ما اتحددتش.'),
+    ...(closed ? [] : [field('نسبة إشراف المكتب % للبروفة (اختياري)', pctIn)]),
+    h('div', { class: 'actions' }, downloadBtn, shareBtn, waBtn),
+    paperBox,
     h('a', { class: 'btn pri', href: `#/final/${id}` }, closed ? 'قفل كشف جديد / طباعة ومشاركة' : 'قفل الكشف النهائي وطباعته'),
     h('a', { class: 'btn', href: `#/project/${id}` }, 'رجوع للمشروع'));
+  drawPaper();
   return { title: 'بروفـة الكشف — ' + p.name, view: v };
 });
 
@@ -753,10 +866,23 @@ route(/^\/items$/, async () => {
     const total = mine.reduce((sum, t) => sum + txNet(t), 0);
     const ICONS = [['ألوميتال','🪟'],['رخام','🪨'],['سيراميك','⬜'],['بورسلين','⬜'],['دهان','🎨'],['كهرب','💡'],['سباك','🚿'],['نجار','🚪'],['أبواب','🚪'],['جبس','🏛️'],['أسقف','🏛️'],['عزل','🛡️'],['حداد','🔩'],['تكييف','❄️'],['زجاج','🪞'],['أرضي','🟫'],['بناء','🧱'],['محارة','🧱'],['تكسير','⛏️'],['نظافة','🧹'],['تسليم','🔑']];
     const icon = (ICONS.find(([k]) => i.name.includes(k)) || [null, '🧱'])[1];
-    grid.append(h('a', { class: 'tile gate' + (mine.length ? ' live' : ''), href: `#/item/${i.id}` },
-      mine.length ? h('span', { class: 'badge' }, String(mine.length)) : null,
-      h('span', { class: 'tic' }, icon), h('span', { class: 'gname' }, i.name),
-      h('small', {}, mine.length ? money(total) : 'لا حركات بعد')));
+    const del = h('button', { class: 'gate-del', type: 'button' }, '🗑 حذف البوابة');
+    del.addEventListener('click', () => guard(del, async () => {
+      const linked = txs.filter((t) => t.itemId === i.id);
+      if (linked.length) {
+        alert(`لا يمكن حذف بوابة «${i.name}» لأن فيها ${linked.length} حركة. عدّل اسمها من داخل البوابة أو انقل حركاتها لبوابة تانية الأول.`);
+        return;
+      }
+      if (!confirm(`حذف بوابة «${i.name}» الفاضية نهائيًا؟`)) return;
+      await repo.deleteEmptyItem(i.id, true);
+      toast('تم حذف البوابة'); render();
+    }));
+    grid.append(h('div', { class: 'gate-wrap' },
+      h('a', { class: 'tile gate' + (mine.length ? ' live' : ''), href: `#/item/${i.id}` },
+        mine.length ? h('span', { class: 'badge' }, String(mine.length)) : null,
+        h('span', { class: 'tic' }, icon), h('span', { class: 'gname' }, i.name),
+        h('small', {}, mine.length ? money(total) : 'لا حركات بعد')),
+      del));
   }
   const search = h('input', { type: 'search', placeholder: 'ابحث عن بند… ألوميتال، دهانات…', class: 'search' });
   search.addEventListener('input', () => { const q = search.value.trim();
@@ -793,7 +919,7 @@ route(/^\/item\/(.+)$/, async (m) => {
   if (!mine.length) list.append(h('div', { class: 'empty' }, 'لا توجد حركات في هذا البند بعد.'));
   for (const t of mine) {
     const details = (t.details || []).map((d) =>
-      [d.desc, d.qty != null ? `${d.qty} م` : '', d.unitPrice != null ? `× ${money(d.unitPrice)}` : '', `= ${money(d.amount)}`].filter(Boolean).join(' '));
+      [d.desc, qtyUnitText(d.qty, d.unit) !== '—' ? qtyUnitText(d.qty, d.unit) : '', d.unitPrice != null ? `× ${money(d.unitPrice)}` : '', `= ${money(d.amount)}`].filter(Boolean).join(' '));
     const archiveBtn = h('button', { class: 'mini bad', type: 'button' }, 'أرشفة');
     archiveBtn.addEventListener('click', (e) => { e.preventDefault(); guard(archiveBtn, async () => {
       if (!confirm('أرشفة هذه الحركة؟ تخرج من الحسابات ولا تُحذف نهائيًا.')) return;
@@ -810,13 +936,24 @@ route(/^\/item\/(.+)$/, async (m) => {
         h('a', { class: 'mini', href: `#/tx/${t.id}` }, 'تعديل'), archiveBtn)));
   }
   v.append(list);
-  const rename = h('button', { class: 'btn' }, 'تعديل اسم البند');
+  const rename = h('button', { class: 'btn' }, '✏️ تعديل اسم البوابة');
   rename.addEventListener('click', () => guard(rename, async () => {
-    const name = (prompt('اسم البند', item.name) || '').trim();
+    const name = (prompt('اسم البوابة', item.name) || '').trim();
     if (!name || name === item.name) return;
     await repo.put('items', { ...item, name }); toast('تم الحفظ'); render();
   }));
-  v.append(rename);
+  const delItem = h('button', { class: 'btn bad' }, '🗑 حذف البوابة');
+  delItem.addEventListener('click', () => guard(delItem, async () => {
+    const linked = txs.filter((t) => t.itemId === id);
+    if (linked.length) {
+      alert(`لا يمكن حذف بوابة «${item.name}» لأن فيها ${linked.length} حركة. عدّل اسمها أو انقل حركاتها لبوابة تانية الأول.`);
+      return;
+    }
+    if (!confirm(`حذف بوابة «${item.name}» الفاضية نهائيًا؟`)) return;
+    await repo.deleteEmptyItem(id, true);
+    toast('تم حذف البوابة'); location.hash = '#/items';
+  }));
+  v.append(rename, delItem);
   return { title: 'بوابة ' + item.name, view: v };
 });
 

@@ -12,7 +12,7 @@ export function buildInternalReport({ byItem = [], byProject = [], discountTotal
     // سطر الخصم يظهر في التقرير الداخلي فقط لو فيه خصم أكبر من صفر.
     ...(discountTotal > 0 ? { discountTotal } : {}),
     sections: [
-      { heading: 'التكلفة حسب البند', rows: byItem.map((r) => [r.name, r.amount]) },
+      { heading: 'التكلفة حسب البند', rows: byItem.map((r) => [r.units ? `${r.name} (${r.units})` : r.name, r.amount]) },
       ...(discountTotal > 0
         ? [{ heading: 'خصومات البنود (داخلي)', rows: [['إجمالي الخصم', discountTotal]] }]
         : []),

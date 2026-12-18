@@ -1,8 +1,19 @@
 // منطق نموذج الحركة (بدون واجهة) حتى يمكن اختباره.
 import { TX_TYPES } from '../core/schema.js';
 import { toPiasters, normalizeDigits } from '../core/money.js';
+import { normalizeUnit, qtyLabel, priceLabel } from '../core/units.js';
 
 export const visibleFields = (type) => TX_TYPES[type]?.fields ?? [];
+
+// بعد الحفظ: «حفظ وخروج» يرجع لبوابة نفس البند (أو المشروع لو الحركة
+// بلا بند)، و«حفظ وجديد» يفتح حركة فاضية في نفس البوابة والمشروع والنوع.
+export const saveExitHash = (tx) => tx.itemId ? `#/item/${tx.itemId}` : `#/project/${tx.projectId}`;
+export function saveNewHash(tx) {
+  const q = new URLSearchParams({ project: tx.projectId, type: tx.type, date: tx.date });
+  if (tx.itemId) q.set('item', tx.itemId);
+  if (tx.partyId) q.set('party', tx.partyId);
+  return `#/tx/new?${q}`;
+}
 
 const money = (x) => { try { return toPiasters(x || ''); } catch { return 0; } };
 const num = (x) => {
@@ -11,15 +22,22 @@ const num = (x) => {
 };
 const hasDetails = (type) => visibleFields(type).includes('details');
 
-// تفصيلة واحدة داخل البند: بيان (مثل المطبخ) + كام متر + سعر المتر + إجمالي.
-// الإجمالي يتحسب تلقائيًا (متر × سعر) لكنه قابل للتعديل اليدوي فيُحترم كما كُتب.
+// تفصيلة واحدة داخل البند: بيان + كمية بوحدتها (متر/قطعة/عدد) + سعر
+// الوحدة + إجمالي، أو مقطوعية بسعر فقط. التفاصيل القديمة بلا وحدة = متر.
+// الإجمالي يتحسب تلقائيًا (كمية × سعر) لكنه قابل للتعديل اليدوي فيُحترم.
 export function buildDetail(line) {
   const desc = (line.desc || '').trim();
-  const qty = num(line.qty);
-  const unit = line.price != null && String(line.price).trim() !== '' ? money(line.price) : 0;
+  const detailUnit = normalizeUnit(line.unit);
+  const lump = detailUnit === 'lump';
+  const qty = lump ? NaN : num(line.qty);
+  const unit = !lump && line.price != null && String(line.price).trim() !== '' ? money(line.price) : 0;
   const totalGiven = line.total != null && String(line.total).trim() !== '';
-  if (line.qty != null && String(line.qty).trim() !== '' && !(qty > 0)) throw new Error('أدخل عدد الأمتار صحيحًا');
-  if (line.price != null && String(line.price).trim() !== '' && !(unit > 0)) throw new Error('أدخل سعر المتر صحيحًا');
+  if (!lump && line.qty != null && String(line.qty).trim() !== '' && !(qty > 0)) {
+    throw new Error(`أدخل ${qtyLabel(detailUnit)} صحيحًا`);
+  }
+  if (!lump && line.price != null && String(line.price).trim() !== '' && !(unit > 0)) {
+    throw new Error(`أدخل ${priceLabel(detailUnit)} صحيحًا`);
+  }
   let amount;
   if (totalGiven) {
     amount = money(line.total);
@@ -27,9 +45,11 @@ export function buildDetail(line) {
   } else if (qty > 0 && unit > 0) {
     amount = Math.round(qty * unit);
   } else {
-    throw new Error('كل تفصيلة تحتاج إجماليًا، أو عدد أمتار وسعر متر');
+    throw new Error(lump
+      ? 'المقطوعية تحتاج إجماليًا بسعر فقط'
+      : `كل تفصيلة تحتاج إجماليًا، أو ${qtyLabel(detailUnit)} و${priceLabel(detailUnit)}`);
   }
-  const d = { desc, amount };
+  const d = { desc, amount, unit: detailUnit };
   if (qty > 0) d.qty = qty;
   if (unit > 0) d.unitPrice = unit;
   return d;
@@ -64,6 +84,7 @@ export function buildTransaction(v) {
     const unit = money(v.unitPrice);
     if (!(unit > 0)) throw new Error('أدخل سعر الوحدة');
     tx.qty = qty;
+    tx.unit = normalizeUnit(v.unit);
     tx.unitPrice = unit;
     gross = Math.round(qty * unit);
   } else {

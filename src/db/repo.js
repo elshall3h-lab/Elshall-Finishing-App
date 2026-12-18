@@ -76,6 +76,25 @@ export class Repo {
     return this.put(storeName, { ...before, archived: true });
   }
 
+  // حذف بوابة/بند فاضي فقط (اسم اتكتب غلط مثلًا). أي حركة مرتبطة،
+  // حتى المؤرشفة أو اللي فيها تفاصيل، تمنع الحذف نهائيًا.
+  async deleteEmptyItem(id, confirmed) {
+    if (!confirmed) throw new Error('يلزم تأكيد المستخدم قبل حذف البوابة');
+    const item = await this.a.get('items', id);
+    if (!item) throw new Error('البوابة غير موجودة');
+    const linked = (await this.a.list('transactions')).filter((t) => t.itemId === id);
+    if (linked.length) {
+      const withDetails = linked.filter((t) => (t.details || []).length).length;
+      throw new Error(`لا يمكن حذف بوابة «${item.name}» لأن فيها ${linked.length} حركة` +
+        (withDetails ? ` منها ${withDetails} بتفاصيل` : '') +
+        '. عدّل اسمها أو انقل حركاتها لبوابة تانية الأول.');
+    }
+    await this.backup('before-delete-empty-item');
+    await this.a.delete('items', id);
+    await this._audit('items', id, 'delete-empty', item, null);
+    return item;
+  }
+
   async reclassifyTransaction(txId, newItemId, confirmed) {
     if (!confirmed) throw new Error('يلزم تأكيد المستخدم قبل الترحيل');
     const tx = await this.a.get('transactions', txId);

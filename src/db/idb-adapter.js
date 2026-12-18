@@ -35,5 +35,6 @@ export class IdbAdapter {
   get(store, id) { return this._tx(store, 'readonly', (os) => os.get(id)); }
   put(store, rec) { return this._tx(store, 'readwrite', (os) => os.put(rec)); }
   list(store) { return this._tx(store, 'readonly', (os) => os.getAll()); }
+  delete(store, id) { return this._tx(store, 'readwrite', (os) => os.delete(id)); }
   clear(store) { return this._tx(store, 'readwrite', (os) => os.clear()); }
 }
