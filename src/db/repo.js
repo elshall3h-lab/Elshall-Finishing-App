@@ -1,0 +1,123 @@
+// طبقة التخزين فوق محوّل (IndexedDB على الهاتف، أو ذاكرة في الاختبارات).
+// قواعد الحماية: لا حذف نهائي، سجل لكل تعديل، نسخة احتياطية قبل العمليات الحساسة،
+// ومنع تكرار الحركات بالمعرّف، والكشوف المعتمدة غير قابلة للتعديل.
+
+import { STORES, TX_TYPES, DEFAULT_ITEMS } from '../core/schema.js';
+import { buildStatementSnapshot } from '../core/calc.js';
+
+export const newId = () =>
+  globalThis.crypto?.randomUUID?.() ??
+  'id-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
+
+export class Repo {
+  constructor(adapter, { now = () => new Date().toISOString(), onBackup = () => {} } = {}) {
+    this.a = adapter;
+    this.now = now;
+    this.onBackup = onBackup;
+  }
+
+  async init() {
+    const seeded = await this.a.get('meta', 'itemsSeeded');
+    if (!seeded) {
+      for (const [i, name] of DEFAULT_ITEMS.entries()) {
+        await this.put('items', { id: 'item-' + (i + 1), name, order: i, archived: false });
+      }
+      await this.a.put('meta', { id: 'itemsSeeded', value: true });
+    }
+  }
+
+  async _audit(storeName, recordId, action, before, after) {
+    await this.a.put('auditLog', {
+      id: newId(), storeName, recordId, action, before, after, at: this.now(),
+    });
+  }
+
+  validate(storeName, rec) {
+    if (storeName === 'transactions') {
+      if (!TX_TYPES[rec.type]) throw new Error('نوع الحركة غير معروف');
+      if (!rec.projectId) throw new Error('كل حركة يجب أن ترتبط بمشروع');
+      if (!Number.isInteger(rec.amount)) throw new Error('المبلغ يجب أن يكون بالقروش (عدد صحيح)');
+      if (TX_TYPES[rec.type].kind === 'cost' && rec.paymentStatus && !['paid', 'credit'].includes(rec.paymentStatus)) {
+        throw new Error('حالة الدفع غير صحيحة');
+      }
+    }
+  }
+
+  // إنشاء أو تحديث. إعادة إرسال نفس الحركة (نفس المعرّف) لا تُكرّرها.
+  async put(storeName, rec) {
+    if (!STORES[storeName] || storeName === 'auditLog') throw new Error('مخزن غير صالح');
+    if (storeName === 'statements') throw new Error('الكشوف المعتمدة لا تُعدَّل. استخدم إصدار نسخة جديدة');
+    this.validate(storeName, rec);
+    const id = rec.id || newId();
+    const before = await this.a.get(storeName, id);
+    const t = this.now();
+    const after = { archived: false, ...rec, id, createdAt: before?.createdAt ?? t, updatedAt: t };
+    if (before && JSON.stringify({ ...before, updatedAt: 0 }) === JSON.stringify({ ...after, updatedAt: 0 })) {
+      return before; // لا تغيير: لا سجل ولا تكرار
+    }
+    await this.a.put(storeName, after);
+    await this._audit(storeName, id, before ? 'update' : 'create', before ?? null, after);
+    return after;
+  }
+
+  // لا حذف نهائي: أرشفة فقط.
+  async archive(storeName, id) {
+    const before = await this.a.get(storeName, id);
+    if (!before) throw new Error('السجل غير موجود');
+    return this.put(storeName, { ...before, archived: true });
+  }
+
+  async reclassifyTransaction(txId, newItemId, confirmed) {
+    if (!confirmed) throw new Error('يلزم تأكيد المستخدم قبل الترحيل');
+    const tx = await this.a.get('transactions', txId);
+    if (!tx) throw new Error('الحركة غير موجودة');
+    if (TX_TYPES[tx.type].kind !== 'cost') throw new Error('الترحيل للتكاليف فقط');
+    await this.backup('before-reclassify');
+    return this.put('transactions', { ...tx, itemId: newItemId });
+  }
+
+  async backup(reason) {
+    const snap = await this.exportAll();
+    snap.reason = reason;
+    this.onBackup(snap);
+    return snap;
+  }
+
+  async exportAll() {
+    const data = {};
+    for (const s of Object.keys(STORES)) data[s] = await this.a.list(s);
+    return { app: 'finishing-app', version: 1, exportedAt: this.now(), data };
+  }
+
+  // الاستعادة تأخذ نسخة من الوضع الحالي أولاً، وتتطلب تأكيداً.
+  async restore(snapshot, confirmed) {
+    if (!confirmed) throw new Error('يلزم تأكيد المستخدم قبل الاستعادة');
+    if (snapshot?.app !== 'finishing-app') throw new Error('ملف نسخة احتياطية غير صالح');
+    await this.backup('before-restore');
+    for (const s of Object.keys(STORES)) {
+      await this.a.clear(s);
+      for (const rec of snapshot.data[s] || []) await this.a.put(s, rec);
+    }
+  }
+
+  // اعتماد كشف: يثبّت لقطة بالأرقام، والنسخة الجديدة تأخذ رقم تعديل أعلى.
+  async approveStatement(projectId, kind, confirmed) {
+    if (!confirmed) throw new Error('يلزم تأكيد المستخدم قبل الاعتماد');
+    const project = await this.a.get('projects', projectId);
+    if (!project) throw new Error('المشروع غير موجود');
+    const all = await this.a.list('transactions');
+    const txs = all.filter((t) => t.projectId === projectId);
+    const fee = (await this.a.list('feeSettings')).find((f) => f.projectId === projectId);
+    const prev = (await this.a.list('statements')).filter((s) => s.projectId === projectId && s.kind === kind);
+    const revision = prev.reduce((m, s) => Math.max(m, s.revision), 0) + 1;
+    await this.backup('before-approve');
+    const snap = buildStatementSnapshot({ project, transactions: txs, feeSetting: fee, kind, revision, now: this.now() });
+    const rec = { id: `${projectId}:${kind}:${revision}`, ...snap };
+    await this.a.put('statements', rec);
+    await this._audit('statements', rec.id, 'approve', null, { revision, summary: snap.summary });
+    return rec;
+  }
+
+  list(storeName) { return this.a.list(storeName); }
+  get(storeName, id) { return this.a.get(storeName, id); }
+}

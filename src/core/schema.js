@@ -1,0 +1,48 @@
+// تعريفات ثابتة: أنواع الحركات، الحقول الظاهرة لكل نوع، وبنود التشطيب الافتراضية.
+
+// kind: cost = تدخل في تكلفة المشروع وحساب العميل
+//       payment = دفعة لطرف (تخصم من رصيده ولا تدخل التكلفة مرة ثانية)
+//       collection = تحصيل من العميل
+//       adjustment = تسوية في حساب المورد فقط (فرق سعر) لا تظهر للعميل
+export const TX_TYPES = {
+  material:          { label: 'شراء خامات',          kind: 'cost',       fields: ['item', 'desc', 'qty', 'unitPrice', 'party', 'pay'] },
+  labor:             { label: 'مصنعيات',             kind: 'cost',       fields: ['item', 'desc', 'qty', 'unitPrice', 'party', 'pay'] },
+  supply_only:       { label: 'توريد فقط',           kind: 'cost',       fields: ['item', 'desc', 'qty', 'unitPrice', 'party', 'pay'] },
+  install_only:      { label: 'تركيب فقط',           kind: 'cost',       fields: ['item', 'desc', 'qty', 'unitPrice', 'party', 'pay'] },
+  supply_install:    { label: 'توريد وتركيب شامل',   kind: 'cost',       fields: ['item', 'desc', 'qty', 'unitPrice', 'party', 'pay'] },
+  lump_sum:          { label: 'مقطوعية',             kind: 'cost',       fields: ['item', 'desc', 'amount', 'party', 'pay'] },
+  petty:             { label: 'مصروفات ونثريات',     kind: 'cost',       fields: ['desc', 'amount'] },
+  admin_other:       { label: 'مصروفات إدارية وأتعاب أخرى', kind: 'cost', fields: ['desc', 'amount', 'party', 'pay'] },
+  contractor_payment:{ label: 'دفعة لمقاول أو مورد', kind: 'payment',    fields: ['desc', 'amount', 'party', 'method'] },
+  client_collection: { label: 'تحصيل من العميل',     kind: 'collection', fields: ['desc', 'amount', 'method'] },
+  supplier_adjustment:{ label: 'تسوية / فرق سعر في حساب المورد', kind: 'adjustment', fields: ['desc', 'amount', 'party'] },
+};
+
+export const PAYMENT_STATUS = { paid: 'مدفوع', credit: 'آجل' };
+export const PAYMENT_METHODS = ['cash', 'transfer', 'cheque', 'wallet'];
+export const PARTY_KINDS = ['supplier', 'contractor', 'craftsman'];
+export const PROJECT_STATUS = ['active', 'paused', 'done', 'archived'];
+
+export const DEFAULT_ITEMS = [
+  'أعمال التكسير والإزالة', 'أعمال البناء والمحارة', 'العزل', 'السباكة والصرف',
+  'الكهرباء والتأسيس', 'النجارة والأبواب', 'الألوميتال', 'الرخام والجرانيت',
+  'السيراميك والبورسلين', 'الجبس والأسقف المعلقة', 'الدهانات', 'الأرضيات',
+  'الزجاج والإكسسوارات', 'أعمال الحدادة', 'التكييف', 'النظافة والتسليم',
+  'النثريات والمشتريات المتفرقة',
+];
+
+// مخازن قاعدة البيانات. كل مخزن: المفتاح الأساسي + الفهارس.
+export const STORES = {
+  projects:     { indexes: ['status'] },
+  items:        { indexes: ['archived'] },
+  parties:      { indexes: ['kind'] },
+  transactions: { indexes: ['projectId', 'itemId', 'partyId', 'date'] },
+  attachments:  { indexes: ['transactionId', 'projectId'] },
+  estimates:    { indexes: ['projectId'] },
+  feeSettings:  { indexes: ['projectId'] },
+  statements:   { indexes: ['projectId'] },
+  auditLog:     { indexes: ['storeName', 'recordId'] },
+  meta:         { indexes: [] },
+};
+
+export const DB_VERSION = 1;
