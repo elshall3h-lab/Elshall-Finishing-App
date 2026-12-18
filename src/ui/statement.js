@@ -145,6 +145,14 @@ export function buildClientStatement(project, summary, {
 export const formatQty = formatQtyNumber;
 export const formatQtyUnit = (row) => qtyUnitText(row?.qty, row?.unit);
 
+// سطر المشاركة المرافق لملف PDF فقط: اسم المكتب والمشروع، بلا نص الكشف كله.
+export function statementShareText(st) {
+  const project = clean(st?.projectName);
+  return project
+    ? `مكتب الشال للتشطيبات المعمارية — مشروع ${project}`
+    : 'مكتب الشال للتشطيبات المعمارية';
+}
+
 export function statementText(st) {
   const lines = ['مكتب الشال للتشطيبات المعمارية', st.title, `المشروع: ${st.projectName}`];
   if (st.client) lines.push(`العميل: ${st.client}`);

@@ -356,3 +356,146 @@ input,select,textarea{font-size:17px}
 .save-actions{position:sticky;bottom:10px;z-index:5;padding:8px;border-radius:16px;
   background:rgba(16,17,21,.92);border:1px solid #4a4433;box-shadow:0 10px 28px rgba(0,0,0,.5)}
 .save-actions .btn{min-height:52px;font-size:17px;font-weight:800}
+
+/* ===== بروفة الكشف الراقية (v17): شريط أدوات ومفاتيح ذكية صغيرة ===== */
+.preview-screen{display:flex;flex-direction:column;gap:14px}
+.preview-tools{background:linear-gradient(165deg,#22252d,#14161a 65%);
+  border:1px solid rgba(201,162,75,.45);border-radius:20px;padding:14px;
+  box-shadow:var(--shadow),inset 0 1px 0 rgba(255,240,200,.10)}
+.preview-tools-head{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.preview-tools-title{color:var(--gold1);font-size:16px;font-weight:800}
+.preview-tools-title::before{content:"";display:inline-block;width:22px;height:2px;border-radius:2px;
+  background:var(--goldline);vertical-align:middle;margin-inline-end:8px}
+.preview-chip{flex:0 0 auto;font-size:12px;font-weight:700;color:var(--gold1);
+  border:1px solid rgba(201,162,75,.5);border-radius:99px;padding:3px 10px;
+  background:rgba(201,162,75,.10);white-space:nowrap}
+.preview-note{margin:6px 0 0;color:var(--mute);font-size:14px;line-height:1.55}
+.preview-pct{display:flex;align-items:center;justify-content:space-between;gap:12px;
+  margin-top:12px;padding:10px 12px;border:1px solid rgba(201,162,75,.28);
+  border-radius:14px;background:rgba(0,0,0,.28)}
+.preview-pct-label{margin:0;color:var(--ink);font-size:15px;font-weight:700;line-height:1.35}
+.preview-pct-label small{display:block;color:var(--mute);font-size:12px;font-weight:400;margin-top:1px}
+.preview-pct-box{display:flex;align-items:center;gap:4px;flex:0 0 104px;
+  background:#0d0f12;border:1px solid #554b32;border-radius:12px;padding:0 10px;
+  box-shadow:inset 0 2px 5px rgba(0,0,0,.5)}
+.preview-pct-box input{border:0;background:transparent;box-shadow:none;padding:9px 0;
+  min-height:44px;text-align:center;font-size:18px;font-weight:800;color:var(--gold1)}
+.preview-pct-box input:focus{outline:none;box-shadow:none}
+.preview-pct-box:focus-within{border-color:var(--gold2);box-shadow:0 0 0 3px rgba(227,200,120,.20)}
+.preview-pct-sign{color:var(--gold2);font-weight:800;font-size:16px}
+.preview-keys{display:grid;grid-template-columns:1fr 1.15fr 1fr;gap:8px;margin-top:12px}
+.preview-key{position:relative;overflow:hidden;min-height:58px;padding:8px 4px 7px;
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:0;
+  font:inherit;cursor:pointer;border-radius:15px;color:var(--ink);
+  background:linear-gradient(165deg,#2a2e38,#181b21);
+  border:1px solid #4d4633;box-shadow:0 6px 14px rgba(0,0,0,.4),inset 0 1px 0 rgba(255,240,200,.10);
+  transition:transform .08s ease,box-shadow .15s ease;-webkit-tap-highlight-color:transparent}
+.preview-key:active{transform:scale(.96);box-shadow:0 3px 8px rgba(0,0,0,.45),0 0 0 1px rgba(227,200,120,.6)}
+.preview-key:disabled{opacity:.5}
+.preview-key-icon{font-size:19px;line-height:1.15;color:var(--gold1);font-weight:800}
+.preview-key-label{font-size:15px;font-weight:800;line-height:1.25}
+.preview-key-sub{font-size:10px;font-weight:700;letter-spacing:1.6px;color:var(--mute);line-height:1.2}
+.preview-key.main{background:linear-gradient(160deg,var(--gold1),var(--gold2) 58%,var(--gold3));
+  border-color:var(--gold3);color:#221a08;
+  box-shadow:0 10px 22px rgba(201,162,75,.30),inset 0 1px 0 rgba(255,255,255,.55)}
+.preview-key.main .preview-key-icon{color:#221a08}
+.preview-key.main .preview-key-sub{color:#5a4714}
+.preview-key.wa-key .preview-key-icon{color:#7fd79a}
+.preview-key.wa-key::before{content:"";position:absolute;top:8px;inset-inline-start:8px;
+  width:7px;height:7px;border-radius:50%;background:#25d366;box-shadow:0 0 7px rgba(37,211,102,.8)}
+.preview-foot{display:grid;grid-template-columns:1.35fr 1fr;gap:8px}
+.preview-final,.preview-back{display:flex;align-items:center;justify-content:center;
+  min-height:50px;border-radius:14px;text-decoration:none;font-weight:800;font-size:16px;
+  transition:transform .08s ease;-webkit-tap-highlight-color:transparent}
+.preview-final{background:linear-gradient(160deg,var(--gold1),var(--gold2) 58%,var(--gold3));
+  color:#221a08;border:1px solid var(--gold3);
+  box-shadow:0 10px 22px rgba(201,162,75,.26),inset 0 1px 0 rgba(255,255,255,.55)}
+.preview-back{background:linear-gradient(165deg,#262a33,#171a20);color:var(--gold1);
+  border:1px solid #4a4433;box-shadow:var(--shadow),inset 0 1px 0 rgba(255,240,200,.08)}
+.preview-final:active,.preview-back:active{transform:scale(.97)}
+/* ترويسة كشف أنيقة متناسقة مع شريط الأدوات */
+.paper{border-radius:20px;border-color:rgba(201,162,75,.55)}
+.paper-head{padding:18px 12px 15px;background:
+  radial-gradient(90% 120% at 50% 0%,rgba(201,162,75,.22),transparent 62%),
+  linear-gradient(180deg,#20232a,#0e0f11)}
+.paper-logo{width:76px;height:76px;border-radius:18px;border:1px solid rgba(227,200,120,.65)}
+.paper-office{font-size:19px;margin-top:9px}
+.paper-title{display:inline-block;margin-top:5px;padding:2px 14px;border-radius:99px;
+  border:1px solid rgba(201,162,75,.55);background:rgba(201,162,75,.10);
+  color:var(--gold1);font-size:14px;font-weight:700}
+@media(max-width:360px){
+  .preview-tools{padding:12px}.preview-keys{gap:6px}
+  .preview-key-label{font-size:14px}.preview-pct{gap:8px;padding:9px 10px}
+  .preview-pct-box{flex-basis:92px}.preview-foot{grid-template-columns:1.25fr 1fr;gap:6px}
+  .preview-final,.preview-back{font-size:15px}
+}
+@media print{.preview-tools,.preview-foot{display:none!important}
+  .paper-logo{width:72px;height:72px}.paper-title{border-color:#c9a24b;color:#6b5a2a;background:#fff}}
+.preview-key-icon{display:flex;align-items:center;justify-content:center;height:22px}
+.preview-key-icon svg{display:block}
+
+/* ===== المساعدة والدعم (v18): زر «؟» في الترويسة وشيت سياقي ===== */
+#bar #help{font-size:19px;font-weight:800;padding:6px 0;width:44px;flex:0 0 44px;
+  border-radius:50%;color:#221a08;
+  background:linear-gradient(160deg,var(--gold1),var(--gold2) 58%,var(--gold3));
+  border:1px solid var(--gold3);
+  box-shadow:0 6px 14px rgba(201,162,75,.35),inset 0 1px 0 rgba(255,255,255,.55)}
+#bar #help:active{transform:scale(.94)}
+@media(max-width:360px){#bar{gap:5px;padding-inline:8px}#bar h1{font-size:16px}
+  #bar button{padding:8px 7px}#bar #help{width:40px;flex-basis:40px;min-width:40px}}
+body.help-open{overflow:hidden}
+.help-overlay{position:fixed;inset:0;z-index:40;background:rgba(4,4,6,.72);
+  backdrop-filter:blur(3px);display:flex;align-items:flex-end;justify-content:center;
+  animation:helpFade .18s ease both}
+@keyframes helpFade{from{opacity:0}to{opacity:1}}
+.help-sheet{width:100%;max-width:640px;max-height:88dvh;display:flex;flex-direction:column;
+  background:linear-gradient(180deg,#1e2128,#121317 30%);
+  border:1px solid rgba(201,162,75,.55);border-bottom:0;border-radius:24px 24px 0 0;
+  box-shadow:0 -18px 44px rgba(0,0,0,.65),inset 0 1px 0 rgba(255,240,200,.12);
+  animation:helpUp .24s cubic-bezier(.2,.8,.25,1) both}
+@keyframes helpUp{from{transform:translateY(36px);opacity:.4}to{transform:none;opacity:1}}
+.help-head{display:flex;align-items:center;justify-content:space-between;gap:12px;
+  padding:16px 18px 12px;border-bottom:1px solid rgba(201,162,75,.35)}
+.help-title{color:var(--gold1);font-size:20px;font-weight:800;line-height:1.3}
+.help-title::before{content:"؟";display:inline-flex;align-items:center;justify-content:center;
+  width:30px;height:30px;border-radius:50%;margin-inline-end:9px;vertical-align:-6px;
+  font-size:17px;color:#221a08;
+  background:linear-gradient(160deg,var(--gold1),var(--gold2) 58%,var(--gold3))}
+.help-sub{color:var(--mute);font-size:14px;margin-top:2px}
+.help-close{flex:0 0 44px;width:44px;height:44px;border-radius:50%;cursor:pointer;
+  font:inherit;font-size:16px;font-weight:800;color:var(--gold1);
+  background:rgba(201,162,75,.12);border:1px solid rgba(201,162,75,.5)}
+.help-close:active{transform:scale(.94)}
+.help-body{overflow-y:auto;padding:12px 14px calc(18px + env(safe-area-inset-bottom));
+  -webkit-overflow-scrolling:touch}
+.help-sec{border:1px solid rgba(201,162,75,.30);border-radius:16px;margin-bottom:9px;
+  background:linear-gradient(165deg,#20232b,#15171c);overflow:hidden}
+.help-sec[open]{border-color:rgba(227,200,120,.65);
+  box-shadow:0 8px 20px rgba(0,0,0,.4),inset 0 1px 0 rgba(255,240,200,.08)}
+.help-sec summary{display:flex;align-items:center;gap:9px;min-height:52px;
+  padding:10px 14px;cursor:pointer;list-style:none;
+  color:var(--ink);font-size:16px;font-weight:800;-webkit-tap-highlight-color:transparent}
+.help-sec summary::-webkit-details-marker{display:none}
+.help-sec summary::after{content:"›";margin-inline-start:auto;color:var(--gold2);
+  font-size:22px;font-weight:800;transition:transform .18s ease}
+.help-sec[open] summary::after{transform:rotate(-90deg)}
+.help-sec-icon{flex:0 0 34px;width:34px;height:34px;display:inline-flex;align-items:center;
+  justify-content:center;border-radius:11px;font-size:16px;
+  background:rgba(201,162,75,.13);border:1px solid rgba(201,162,75,.4)}
+.help-here{flex:0 0 auto;font-size:12px;font-weight:800;color:#221a08;
+  background:linear-gradient(160deg,var(--gold1),var(--gold2));border-radius:99px;padding:2px 10px}
+.help-sec ul{margin:0;padding:2px 34px 14px 16px;color:#efe6cf;font-size:15px;line-height:1.75}
+.help-sec li{margin-bottom:7px}
+.help-sec li::marker{color:var(--gold2)}
+.help-foot{color:var(--mute);font-size:13px;text-align:center;padding:8px 10px 2px;line-height:1.6}
+@media(prefers-reduced-motion:reduce){.help-overlay,.help-sheet{animation:none}}
+@media print{#bar #help,.help-overlay{display:none!important}}
+/* بند المساعدة والدعم في الإعدادات: يفتح نفس شيت زر «؟» */
+.help-entry{display:flex;align-items:center;gap:12px;text-align:right;padding:12px 14px}
+.help-entry-icon{flex:0 0 40px;width:40px;height:40px;display:inline-flex;align-items:center;
+  justify-content:center;border-radius:50%;font-size:19px;font-weight:800;color:#221a08;
+  background:linear-gradient(160deg,var(--gold1),var(--gold2) 58%,var(--gold3));
+  box-shadow:0 6px 14px rgba(201,162,75,.32),inset 0 1px 0 rgba(255,255,255,.55)}
+.help-entry-text{flex:1;font-weight:800;line-height:1.35}
+.help-entry-text small{display:block;color:var(--mute);font-size:13px;font-weight:400;margin-top:1px}
+.help-entry-arrow{color:var(--gold2);font-size:24px;font-weight:800}

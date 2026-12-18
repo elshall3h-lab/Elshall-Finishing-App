@@ -4,9 +4,10 @@ import { TX_TYPES, PROJECT_STATUS, PARTY_KINDS } from '../core/schema.js';
 import { projectSummary, partyLedger, finalStatementSummary, txDiscount, txGross, txNet } from '../core/calc.js';
 import { toPiasters, formatEGP } from '../core/money.js';
 import { buildTransaction, visibleFields, saveExitHash, saveNewHash } from './txform.js';
-import { buildClientStatement, statementText, statementPdfBlob, formatQtyUnit } from './statement.js';
+import { buildClientStatement, statementShareText, statementPdfBlob, formatQtyUnit } from './statement.js';
 import { DETAIL_UNITS, normalizeUnit, qtyLabel, priceLabel, qtyUnitText } from '../core/units.js';
-import { buildInternalReport, reportText, reportPdfBlob } from './report.js';
+import { buildInternalReport, reportPdfBlob } from './report.js';
+import { HELP_SECTIONS, helpSectionForPath } from './help.js';
 
 let repo;
 const $ = (id) => document.getElementById(id);
@@ -95,9 +96,11 @@ function statementPaper(st) {
 // ---------- التوجيه ----------
 const routes = [];
 const route = (re, fn) => routes.push([re, fn]);
+let currentHelpSection = 'home';
 async function render() {
   const hash = location.hash.replace(/^#/, '') || '/';
   const path = hash.split('?')[0];
+  currentHelpSection = helpSectionForPath(path);
   const query = new URLSearchParams(hash.split('?')[1] || '');
   for (const [re, fn] of routes) {
     const m = re.exec(path);
@@ -124,6 +127,44 @@ const soundBtn = $('sound');
 const drawSound = () => { soundBtn.textContent = prefs.sound() ? '🔊' : '🔇'; soundBtn.setAttribute('aria-label', prefs.sound() ? 'كتم الصوت' : 'تشغيل الصوت'); };
 soundBtn.addEventListener('click', () => { ls.set('sound', prefs.sound() ? '0' : '1'); drawSound(); feedback('tap'); });
 drawSound();
+
+// ---------- المساعدة والدعم ----------
+// زر «؟» ثابت في الترويسة يفتح شيت فيه توضيحات كل شاشة مرتبة،
+// ويفتح على قسم الشاشة الحالية. الشاشات نفسها بلا مستطيلات تعليمات.
+function openHelp() {
+  closeHelp();
+  const sheet = h('div', { class: 'help-overlay', id: 'help-overlay' });
+  const closeBtn = h('button', { class: 'help-close', type: 'button', 'aria-label': 'إغلاق المساعدة' }, '✕');
+  closeBtn.addEventListener('click', closeHelp);
+  const sections = HELP_SECTIONS.map((sec) => {
+    const d = h('details', { class: 'help-sec', 'data-help': sec.id },
+      h('summary', {}, h('span', { class: 'help-sec-icon', 'aria-hidden': 'true' }, sec.icon), sec.title,
+        sec.id === currentHelpSection ? h('span', { class: 'help-here' }, 'أنت هنا') : null),
+      h('ul', {}, ...sec.points.map((pt) => h('li', {}, pt))));
+    if (sec.id === currentHelpSection) d.open = true;
+    return d;
+  });
+  const panel = h('section', { class: 'help-sheet', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'المساعدة والدعم' },
+    h('div', { class: 'help-head' },
+      h('div', {}, h('div', { class: 'help-title' }, 'المساعدة والدعم'),
+        h('div', { class: 'help-sub' }, 'شرح كل شاشة في مكان واحد')),
+      closeBtn),
+    h('div', { class: 'help-body' }, ...sections,
+      h('div', { class: 'help-foot' }, 'مكتب الشال للتشطيبات المعمارية — بياناتك على فونك، وخد نسخة احتياطية من الإعدادات بانتظام.')));
+  sheet.append(panel);
+  sheet.addEventListener('click', (e) => { if (e.target === sheet) closeHelp(); });
+  document.body.append(sheet);
+  document.body.classList.add('help-open');
+  const here = panel.querySelector(`[data-help="${currentHelpSection}"]`);
+  if (here) here.scrollIntoView({ block: 'start' });
+  closeBtn.focus();
+}
+function closeHelp() {
+  document.getElementById('help-overlay')?.remove();
+  document.body.classList.remove('help-open');
+}
+$('help').addEventListener('click', openHelp);
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeHelp(); });
 window.addEventListener('hashchange', render);
 document.addEventListener('click', (e) => { if (e.target.closest('button,.btn,.tile,.item')) feedback('tap'); });
 
@@ -216,7 +257,7 @@ route(/^\/reports$/, async () => {
     const blob = await reportPdfBlob(rep);
     const file = new File([blob], 'تقرير-داخلي-البنود-والتكاليف.pdf', { type: 'application/pdf' });
     if (navigator.canShare && navigator.canShare({ files: [file] })) {
-      await navigator.share({ files: [file], title: rep.title, text: reportText(rep) });
+      await navigator.share({ files: [file], title: rep.title, text: 'مكتب الشال للتشطيبات المعمارية — تقرير داخلي — لا يُرسل للعميل' });
     } else {
       const url = URL.createObjectURL(blob);
       const a = h('a', { href: url, download: file.name }); document.body.append(a); a.click(); a.remove();
@@ -232,8 +273,7 @@ route(/^\/reports$/, async () => {
   }));
   const shareRepBtn = h('button', { class: 'btn pri' }, 'مشاركة PDF داخلي');
   shareRepBtn.addEventListener('click', () => guard(shareRepBtn, shareReport));
-  v.prepend(h('div', { class: 'banner' }, 'التقارير دي داخلية: اختصار كل بند وتكلفته، منفصلة عن كشف العميل ولا تُرسل له.'),
-    h('div', { class: 'actions2' }, printRepBtn, shareRepBtn));
+  v.prepend(h('div', { class: 'actions2' }, printRepBtn, shareRepBtn));
   return { title: 'التقارير الداخلية', view: v };
 });
 route(/^\/statements$/, async () => {
@@ -400,8 +440,7 @@ route(/^\/tx\/(.+)$/, async (m, q) => {
       // تفاصيل اختيارية داخل نفس البند: بيان + كمية بوحدة (متر/قطعة/عدد)
       // + سعر الوحدة + إجمالي، أو مقطوعية بسعر فقط، أو بلا تفاصيل أصلًا.
       const box = h('div', { class: 'detail-box' },
-        h('div', { class: 'detail-title' }, 'تفاصيل البند (اختياري)'),
-        h('div', { class: 'hint' }, 'اختار الوحدة: متر أو قطعة (زي الأبواب) أو عدد، والإجمالي يتحسب تلقائيًا ويمكن تعديله. أو مقطوعية بسعر فقط، أو اتركها فاضية واكتب السعر فقط تحت.'));
+        h('div', { class: 'detail-title' }, 'تفاصيل البند (اختياري)'));
       const numAr = (x) => Number(String(x || '').replace(/[٠-٩]/g, (d) => '٠١٢٣٤٥٦٧٨٩'.indexOf(d)).replace('٫', '.'));
       (st.details || []).forEach((line, i) => {
         line.unit = normalizeUnit(line.unit);
@@ -463,7 +502,6 @@ route(/^\/tx\/(.+)$/, async (m, q) => {
       discountSummary = h('div', { class: 'detail-box discount-box' });
       body.append(
         field('خصم من المورد / الصنايعي / المقاول (ج.م) — اختياري', discountIn),
-        h('div', { class: 'hint' }, 'لو نزّلت منه فلوس في سعر البند اكتب الخصم هنا، والصافي يتحسب لوحده.'),
         discountSummary);
     }
     if (f.includes('party')) {
@@ -522,11 +560,9 @@ route(/^\/tx\/(.+)$/, async (m, q) => {
     if (f.includes('method') || (f.includes('pay'))) {
       body.append(field('طريقة الدفع', bind(select([['cash', 'نقداً'], ['transfer', 'تحويل'], ['cheque', 'شيك'], ['wallet', 'محفظة']], st.method || 'cash'), 'method')));
     }
-    if (q.get('scan')) body.append(h('div', { class: 'banner' }, 'صوّر الفاتورة بالكاميرا، أو ارفع صورة أو ملف PDF من أي مكان في الفون، ثم أكمل البيانات واحفظ.'));
     // تصوير بالكاميرا، أو رفع صورة/PDF من الملفات أو الصور — أكثر من ملف إن لزم.
     const attBox = h('div', { class: 'detail-box' },
-      h('div', { class: 'detail-title' }, 'فاتورة الحركة (اختياري)'),
-      h('div', { class: 'hint' }, 'صوّرها دلوقتي، أو ارفع صورة أو ملف فواتير PDF من أي مكان في الفون.'));
+      h('div', { class: 'detail-title' }, 'فاتورة الحركة (اختياري)'));
     const fileList = h('div', { class: 'att-list' });
     const fmtSize = (n) => n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`;
     const openBlob = (blob) => { const url = URL.createObjectURL(blob); window.open(url, '_blank'); };
@@ -665,8 +701,8 @@ route(/^\/tx\/(.+)$/, async (m, q) => {
 
 
 // تنزيل/مشاركة PDF كشف العميل أو بروفته بنفس التنسيق واللوجو.
-// واتساب: مشاركة ملف PDF عبر مشاركة النظام إن متاحة، وإلا تنزيل الملف
-// وفتح واتساب بنص الكشف ليُرفق الملف يدويًا.
+// واتساب: مشاركة ملف PDF فقط مع سطر تعريفي قصير (المكتب والمشروع)،
+// وإلا تنزيل الملف وفتح واتساب بنفس السطر ليُرفق الملف يدويًا.
 async function downloadStatementPdf(st, fileName) {
   const blob = await statementPdfBlob(st);
   const url = URL.createObjectURL(blob);
@@ -679,7 +715,7 @@ async function shareStatementPdf(st, fileName, viaWhatsApp = false) {
   const blob = await statementPdfBlob(st);
   const file = new File([blob], fileName, { type: 'application/pdf' });
   if (navigator.canShare && navigator.canShare({ files: [file] })) {
-    await navigator.share({ files: [file], title: st.title, text: statementText(st) });
+    await navigator.share({ files: [file], title: st.title, text: statementShareText(st) });
     return;
   }
   const url = URL.createObjectURL(blob);
@@ -687,7 +723,7 @@ async function shareStatementPdf(st, fileName, viaWhatsApp = false) {
   document.body.append(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 4000);
   if (viaWhatsApp) {
-    window.open('https://wa.me/?text=' + encodeURIComponent(statementText(st)), '_blank');
+    window.open('https://wa.me/?text=' + encodeURIComponent(statementShareText(st)), '_blank');
     toast('نزّل ملف PDF البروفة، أرفقه في واتساب');
   } else {
     toast('نزّل ملف PDF البروفة');
@@ -706,7 +742,7 @@ route(/^\/statement-preview\/(.+)$/, async (m) => {
   const txs = allTx.filter((t) => t.projectId === id && !t.archived);
   const closed = statements.filter((x) => x.projectId === id && x.kind === 'final')
     .sort((a, b) => b.revision - a.revision)[0];
-  const pctIn = h('input', { inputmode: 'decimal', placeholder: 'مثال: 10 — فارغ أو صفر = لا إضافة', value: '' });
+  const pctIn = h('input', { inputmode: 'decimal', placeholder: '10', value: '', 'aria-label': 'نسبة إشراف المكتب للبروفة' });
   const pctBp = () => {
     const raw = String(pctIn.value || '').trim();
     if (raw === '') return 0;
@@ -728,24 +764,39 @@ route(/^\/statement-preview\/(.+)$/, async (m) => {
   };
   pctIn.addEventListener('input', drawPaper);
   const fileName = () => `${closed ? 'الكشف-النهائي' : 'بروفـة-الكشف'}-${p.name}.pdf`;
-  const downloadBtn = h('button', { class: 'btn' }, '⬇️ تنزيل PDF البروفة');
+  // مفاتيح ذكية صغيرة أنيقة بهوية ذهبي/أسود، بلا أزرار ضخمة ملونة.
+  const keyIcon = (paths) => {
+    const s = h('span', { class: 'preview-key-icon', 'aria-hidden': 'true' });
+    s.innerHTML = `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${paths}</svg>`;
+    return s;
+  };
+  const smartKey = (cls, icon, label, aria) => h('button', { class: 'preview-key ' + cls, type: 'button', 'aria-label': aria },
+    keyIcon(icon),
+    h('span', { class: 'preview-key-label' }, label),
+    h('span', { class: 'preview-key-sub' }, 'PDF'));
+  const downloadBtn = smartKey('', '<path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M4 21h16"/>', 'تنزيل', 'تنزيل PDF البروفة');
   downloadBtn.addEventListener('click', () => guard(downloadBtn, async () => {
     await downloadStatementPdf(previewStatement(), fileName());
     toast('نزّل ملف PDF البروفة');
   }));
-  const shareBtn = h('button', { class: 'btn pri' }, 'مشاركة PDF');
+  const shareBtn = smartKey('main', '<path d="M12 15V4"/><path d="m7 8 5-5 5 5"/><path d="M5 13v7h14v-7"/>', 'مشاركة', 'مشاركة PDF البروفة');
   shareBtn.addEventListener('click', () => guard(shareBtn, () => shareStatementPdf(previewStatement(), fileName(), false)));
-  const waBtn = h('button', { class: 'btn wa' }, 'واتساب');
+  const waBtn = smartKey('wa-key', '<path d="M21 12a9 9 0 0 1-13.2 8L3 21l1.1-4.6A9 9 0 1 1 21 12Z"/><path d="M9 9.5c.5 2.5 3 5 5.5 5.5l1.5-1.5 2.5 1c-.3 1.5-1.5 2.5-3 2.3C10.5 16.3 7.7 13.5 7.2 8.5 7 7 8 5.8 9.5 5.5l1 2.5L9 9.5Z"/>', 'واتساب', 'مشاركة PDF البروفة واتساب');
   waBtn.addEventListener('click', () => guard(waBtn, () => shareStatementPdf(previewStatement(), fileName(), true)));
-  const v = h('div', {},
-    h('div', { class: 'banner' }, closed
-      ? `دي صورة آخر كشف نهائي مقفول (نسخة ${closed.revision})، وتقدر تنزّله أو تشاركه PDF وواتساب.`
-      : 'بروفـة في أي وقت قبل القفل: تقدر تنزّلها أو تشاركها PDF وواتساب. اكتب نسبة إشراف المكتب لو عايزها تظهر بمبلغها في البروفة، وسيبها فارغة أو صفر لو لسه ما اتحددتش.'),
-    ...(closed ? [] : [field('نسبة إشراف المكتب % للبروفة (اختياري)', pctIn)]),
-    h('div', { class: 'actions' }, downloadBtn, shareBtn, waBtn),
+  const tools = h('section', { class: 'preview-tools', 'aria-label': 'أدوات بروفة الكشف' },
+    h('div', { class: 'preview-tools-head' },
+      h('span', { class: 'preview-tools-title' }, 'أدوات الكشف'),
+      h('span', { class: 'preview-chip' }, closed ? `نسخة مقفولة ${closed.revision}` : 'بروفـة قبل القفل')),
+    ...(closed ? [] : [h('div', { class: 'preview-pct' },
+      h('label', { class: 'preview-pct-label' }, 'نسبة إشراف المكتب %'),
+      h('div', { class: 'preview-pct-box' }, pctIn, h('span', { class: 'preview-pct-sign' }, '%')))]),
+    h('div', { class: 'preview-keys' }, downloadBtn, shareBtn, waBtn));
+  const v = h('div', { class: 'preview-screen' },
+    tools,
     paperBox,
-    h('a', { class: 'btn pri', href: `#/final/${id}` }, closed ? 'قفل كشف جديد / طباعة ومشاركة' : 'قفل الكشف النهائي وطباعته'),
-    h('a', { class: 'btn', href: `#/project/${id}` }, 'رجوع للمشروع'));
+    h('div', { class: 'preview-foot' },
+      h('a', { class: 'preview-final', href: `#/final/${id}` }, closed ? 'قفل كشف جديد' : 'قفل الكشف النهائي'),
+      h('a', { class: 'preview-back', href: `#/project/${id}` }, 'رجوع للمشروع')));
   drawPaper();
   return { title: 'بروفـة الكشف — ' + p.name, view: v };
 });
@@ -789,8 +840,7 @@ route(/^\/final\/(.+)$/, async (m) => {
     toast('تم قفل الكشف النهائي');
     render();
   }));
-  v.append(h('div', { class: 'banner' }, 'اكتب نسبة إشراف المكتب وستُضاف على إجمالي الكشف النهائي. صفر يعني لا إضافة.'),
-    field('نسبة إشراف المكتب % (صفر = لا إضافة)', pctIn), rows, closeBtn);
+  v.append(field('نسبة إشراف المكتب %', pctIn), rows, closeBtn);
   drawRows();
   // طباعة ومشاركة كشف العميل المفصّل بالبنود، بلا نسبة ولا خصم ولا أسعار مورد.
   const clientStatement = () => {
@@ -807,22 +857,23 @@ route(/^\/final\/(.+)$/, async (m) => {
     if (closed && bp == null) st = buildClientStatement(p, closed.summary, { revision: closed.revision, date: closed.approvedAt.slice(0, 10), transactions: closed.lines || txs, items });
     else if (bp != null && bp >= 0 && bp <= 10000) st = buildClientStatement(p, finalStatementSummary(txs, bp), { draft: true, transactions: txs, items });
     else st = buildClientStatement(p, finalStatementSummary(txs, 0), { draft: true, transactions: txs, items });
-    previewBox.replaceChildren(h('h2', {}, '👁️ بروفة الكشف كما سيظهر للعميل'), statementPaper(st),
-      h('div', { class: 'hint' }, closed && bp == null
-        ? 'دي صورة آخر كشف مقفول.'
-        : 'بروفـة للاطلاع فقط قبل القفل؛ نسبة إشراف المكتب تظهر للعميل بمبلغها، والإجمالي النهائي يثبت عند قفل الكشف.'));
+    previewBox.replaceChildren(h('h2', {}, '👁️ بروفة الكشف كما سيظهر للعميل'), statementPaper(st));
   }
   const sharePdf = async (viaWhatsApp) => {
     const st = clientStatement();
     const blob = await statementPdfBlob(st);
     const file = new File([blob], `الكشف-النهائي-${p.name}.pdf`, { type: 'application/pdf' });
     if (navigator.canShare && navigator.canShare({ files: [file] })) {
-      await navigator.share({ files: [file], title: st.title, text: statementText(st) });
+      await navigator.share({ files: [file], title: st.title, text: statementShareText(st) });
     } else {
       const url = URL.createObjectURL(blob);
       const a = h('a', { href: url, download: file.name }); document.body.append(a); a.click(); a.remove();
-      if (viaWhatsApp) window.open('https://wa.me/?text=' + encodeURIComponent(statementText(st)), '_blank');
-      toast('نزّل ملف PDF، أرفقه في واتساب يدويًا');
+      if (viaWhatsApp) {
+        window.open('https://wa.me/?text=' + encodeURIComponent(statementShareText(st)), '_blank');
+        toast('نزّل ملف PDF، أرفقه في واتساب يدويًا');
+      } else {
+        toast('نزّل ملف PDF');
+      }
     }
   };
   const printBtn = h('button', { class: 'btn' }, '🖨️ طباعة الكشف النهائي');
@@ -887,7 +938,7 @@ route(/^\/items$/, async () => {
   const search = h('input', { type: 'search', placeholder: 'ابحث عن بند… ألوميتال، دهانات…', class: 'search' });
   search.addEventListener('input', () => { const q = search.value.trim();
     for (const el of grid.children) el.style.display = !q || el.textContent.includes(q) ? '' : 'none'; });
-  v.append(h('div', { class: 'hint gate-hint' }, 'كل بند معمول له بوابة خاصة: دوس عليه تشوف كل حركاته وتفاصيله وتعدّلها.'), search, grid);
+  v.append(search, grid);
   const add = h('button', { class: 'btn pri' }, '+ بند جديد');
   add.addEventListener('click', () => guard(add, async () => {
     const name = (prompt('اسم البند الجديد') || '').trim();
@@ -1039,18 +1090,24 @@ route(/^\/settings$/, async () => {
     await repo.restore(snap, true);
     toast('تمت الاستعادة'); location.hash = '#/';
   }));
+  // بند المساعدة والدعم في الإعدادات يفتح نفس شيت زر «؟» في الترويسة.
+  const helpBtn = h('button', { class: 'btn help-entry', type: 'button' },
+    h('span', { class: 'help-entry-icon', 'aria-hidden': 'true' }, '؟'),
+    h('span', { class: 'help-entry-text' }, 'المساعدة والدعم',
+      h('small', {}, 'شرح كل شاشة في مكان واحد')),
+    h('span', { class: 'help-entry-arrow', 'aria-hidden': 'true' }, '‹'));
+  helpBtn.addEventListener('click', openHelp);
   return {
     title: 'الإعدادات',
     view: h('div', {},
       h('div', { class: 'card' }, h('div', { class: 'row' }, h('span', { class: 'k' }, 'آخر نسخة احتياطية'), h('span', {}, last ? new Date(last).toLocaleString('ar-EG-u-nu-latn') : 'لا توجد'))),
+      helpBtn,
       exp,
       h('h2', {}, 'الصوت والاهتزاز'),
       h('div', { class: 'card' },
         h('label', { class: 'check' }, (() => { const c = h('input', { type: 'checkbox' }); c.checked = prefs.sound(); c.addEventListener('change', () => { ls.set('sound', c.checked ? '1' : '0'); drawSound(); }); return c; })(), ' أصوات الخطوات'),
         h('label', { class: 'check' }, (() => { const c = h('input', { type: 'checkbox' }); c.checked = prefs.vib(); c.addEventListener('change', () => { ls.set('vib', c.checked ? '1' : '0'); feedback('tap'); }); return c; })(), ' اهتزاز عند الضغط')),
-      h('h2', {}, 'الاستعادة'), fin, imp,
-      h('h2', {}, 'تثبيت التطبيق على الآيفون'),
-      h('div', { class: 'card sub' }, 'افتح الرابط في Safari، ثم اضغط زر المشاركة، ثم «إضافة إلى الشاشة الرئيسية».')),
+      h('h2', {}, 'الاستعادة'), fin, imp),
   };
 });
 
