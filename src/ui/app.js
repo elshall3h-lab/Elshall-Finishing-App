@@ -76,7 +76,10 @@ function statementPaper(st) {
     h('div', { class: 'statement-subtotal' },
       h('span', {}, `مجموع ${group.name}`), h('span', { class: 'num' }, money(group.subtotal))));
   return h('div', { class: 'paper' },
-    h('div', { class: 'paper-head' }, st.title),
+    h('div', { class: 'paper-head' },
+      h('img', { class: 'paper-logo', src: 'icons/icon-512.png', alt: 'شعار مكتب الشال للتشطيبات المعمارية' }),
+      h('div', { class: 'paper-office' }, 'مكتب الشال للتشطيبات المعمارية'),
+      h('div', { class: 'paper-title' }, st.title)),
     h('div', { class: 'paper-body' },
       row('المشروع', st.projectName),
       st.client && row('العميل', st.client),
@@ -131,6 +134,7 @@ route(/^\/$/, async () => {
     v.append(h('div', { class: 'banner' }, last ? 'مضى أكثر من أسبوع على آخر نسخة احتياطية.' : 'لم تأخذ نسخة احتياطية بعد.', ' ',
       h('a', { href: '#/settings' }, 'خذ نسخة الآن')));
   }
+  v.append(h('div', { class: 'logoWrap' }, h('img', { class: 'logo3d', src: 'icons/icon-512.png', alt: 'مكتب الشال للتشطيبات المعمارية' })));
   const [projects, txs] = await Promise.all([repo.list('projects'), repo.list('transactions')]);
   const liveP = projects.filter((p) => !p.archived);
   const all = projectSummary(txs.filter((t) => liveP.some((p) => p.id === t.projectId)), null);

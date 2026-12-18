@@ -51,8 +51,8 @@ export async function reportPdfBlob(rep) {
     const c = document.createElement('canvas'); c.width = W; c.height = H;
     const x = c.getContext('2d');
     x.fillStyle = '#ffffff'; x.fillRect(0, 0, W, H);
-    x.fillStyle = '#1f3a5f'; x.fillRect(0, 0, W, 190);
-    x.fillStyle = '#ffffff'; x.textAlign = 'center';
+    x.fillStyle = '#c9a24b'; x.fillRect(90, 178, W - 180, 4);
+    x.fillStyle = '#221a08'; x.textAlign = 'center';
     x.font = '700 56px Cairo, Tahoma, sans-serif';
     x.fillText(rep.title, W / 2, 92);
     x.font = '400 36px Cairo, Tahoma, sans-serif';
@@ -60,7 +60,7 @@ export async function reportPdfBlob(rep) {
     let y = 290;
     for (const ln of chunk) {
       if (ln.heading) {
-        x.fillStyle = '#1f3a5f'; x.textAlign = 'right';
+        x.fillStyle = '#4a3a12'; x.textAlign = 'right';
         x.font = '700 48px Cairo, Tahoma, sans-serif';
         x.fillText(ln.heading, W - 90, y);
         y += 95;
@@ -69,10 +69,10 @@ export async function reportPdfBlob(rep) {
       x.font = `${ln.bold ? '700' : '400'} 42px Cairo, Tahoma, sans-serif`;
       x.fillStyle = '#1c1f24'; x.textAlign = 'right'; x.fillText(ln.k, W - 90, y);
       x.textAlign = 'left'; x.fillText(ln.v, 90, y);
-      x.strokeStyle = '#e3e5e9'; x.beginPath(); x.moveTo(90, y + 32); x.lineTo(W - 90, y + 32); x.stroke();
+      x.strokeStyle = '#e0d6ba'; x.beginPath(); x.moveTo(90, y + 32); x.lineTo(W - 90, y + 32); x.stroke();
       y += 92;
     }
-    x.fillStyle = '#6b7280'; x.textAlign = 'center';
+    x.fillStyle = '#6b6250'; x.textAlign = 'center';
     x.font = '400 32px Cairo, Tahoma, sans-serif';
     x.fillText(`صفحة ${pi + 1} من ${pages.length}`, W / 2, H - 90);
     const jpeg = await new Promise((res) => c.toBlob(res, 'image/jpeg', 0.92));

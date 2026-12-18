@@ -143,7 +143,7 @@ export const formatQty = (qty) => qty == null
   : new Intl.NumberFormat('en-US', { maximumFractionDigits: 3 }).format(qty);
 
 export function statementText(st) {
-  const lines = [st.title, `المشروع: ${st.projectName}`];
+  const lines = ['مكتب الشال للتشطيبات المعمارية', st.title, `المشروع: ${st.projectName}`];
   if (st.client) lines.push(`العميل: ${st.client}`);
   if (st.address) lines.push(`العنوان: ${st.address}`);
   lines.push(`التاريخ: ${st.date}`);
@@ -192,6 +192,13 @@ export async function statementPdfBlob(st) {
     await document.fonts.load('700 38px Cairo');
     await document.fonts.load('400 34px Cairo');
   } catch {}
+  // شعار مكتب الشال في ترويسة الكشف المطبوع؛ لو فشل تحميله يخرج الكشف بدونه.
+  const logo = await new Promise((res) => {
+    const img = new Image();
+    img.onload = () => res(img);
+    img.onerror = () => res(null);
+    img.src = 'icons/icon-512.png';
+  });
   const W = 1240, H = 1754, M = 80;
   const blocks = [];
 
@@ -222,7 +229,7 @@ export async function statementPdfBlob(st) {
   const pages = [];
   let page = [];
   let used = 0;
-  const pageCapacity = H - 250 - 110;
+  const pageCapacity = H - 380 - 110;
   for (const block of blocks) {
     const keepWithNext = block.kind === 'group' || block.kind === 'tableHead';
     if (page.length && used + block.height + (keepWithNext ? 150 : 0) > pageCapacity) {
@@ -239,17 +246,29 @@ export async function statementPdfBlob(st) {
   pages.forEach((chunk, pageIndex) => {
     const c = document.createElement('canvas'); c.width = W; c.height = H;
     const x = c.getContext('2d');
+    // ترويسة طباعة اقتصادية: ورق أبيض، لوجو متوسط، خط ذهبي رفيع — بلا مساحات حبر كبيرة.
     x.fillStyle = '#ffffff'; x.fillRect(0, 0, W, H);
-    x.fillStyle = '#1f3a5f'; x.fillRect(0, 0, W, 190);
-    x.fillStyle = '#ffffff'; x.textAlign = 'center';
-    x.font = '700 60px Cairo, Tahoma, sans-serif';
-    x.fillText(st.title, W / 2, 112);
-    x.font = '400 30px Cairo, Tahoma, sans-serif';
-    x.fillText(st.projectName || '', W / 2, 158);
+    if (logo) {
+      const s = 150, lx = W / 2 - s / 2, ly = 34, r = 24;
+      x.save();
+      x.beginPath(); x.roundRect(lx, ly, s, s, r); x.clip();
+      x.drawImage(logo, lx, ly, s, s);
+      x.restore();
+      x.strokeStyle = '#c9a24b'; x.lineWidth = 3;
+      x.beginPath(); x.roundRect(lx, ly, s, s, r); x.stroke();
+    }
+    x.fillStyle = '#221a08'; x.textAlign = 'center';
+    x.font = '700 44px Cairo, Tahoma, sans-serif';
+    x.fillText('مكتب الشال للتشطيبات المعمارية', W / 2, 240);
+    x.fillStyle = '#6b5a2a';
+    x.font = '700 36px Cairo, Tahoma, sans-serif';
+    x.fillText(st.title, W / 2, 292);
+    x.fillStyle = '#c9a24b'; x.fillRect(M, 322, W - M * 2, 4);
+    x.fillStyle = '#221a08'; x.fillRect(M, 330, W - M * 2, 1);
 
-    let y = 250;
+    let y = 380;
     const rule = (yy) => {
-      x.strokeStyle = '#e3e5e9'; x.lineWidth = 2;
+      x.strokeStyle = '#e0d6ba'; x.lineWidth = 2;
       x.beginPath(); x.moveTo(M, yy); x.lineTo(W - M, yy); x.stroke();
     };
     const moneyText = (v) => formatEGP(v).replace(' ج.م', '');
@@ -258,21 +277,21 @@ export async function statementPdfBlob(st) {
       if (block.kind === 'info') {
         for (const [label, value] of block.rows) {
           x.font = '400 38px Cairo, Tahoma, sans-serif';
-          x.fillStyle = '#6b7280'; x.textAlign = 'right'; x.fillText(label, W - M, y + 42);
+          x.fillStyle = '#6b6250'; x.textAlign = 'right'; x.fillText(label, W - M, y + 42);
           x.fillStyle = '#1c1f24'; x.textAlign = 'left'; x.fillText(String(value), M, y + 42);
           rule(y + 64);
           y += 72;
         }
         y += 28;
       } else if (block.kind === 'group') {
-        x.fillStyle = '#eef3fb'; x.fillRect(M, y, W - M * 2, 66);
-        x.fillStyle = '#1f3a5f'; x.textAlign = 'right';
+        x.fillStyle = '#f6ecd2'; x.fillRect(M, y, W - M * 2, 66);
+        x.fillStyle = '#4a3a12'; x.textAlign = 'right';
         x.font = '700 40px Cairo, Tahoma, sans-serif';
         x.fillText(block.text, W - M - 22, y + 46);
         y += block.height;
       } else if (block.kind === 'tableHead') {
-        x.fillStyle = '#f7f8fa'; x.fillRect(M, y, W - M * 2, 54);
-        x.fillStyle = '#4b5563'; x.font = '700 30px Cairo, Tahoma, sans-serif';
+        x.fillStyle = '#faf7ee'; x.fillRect(M, y, W - M * 2, 54);
+        x.fillStyle = '#6b5a2a'; x.font = '700 30px Cairo, Tahoma, sans-serif';
         x.textAlign = 'right'; x.fillText('البيان', W - M - 18, y + 38);
         x.textAlign = 'center'; x.fillText('كام متر', 745, y + 38);
         x.fillText('السعر', 525, y + 38);
@@ -292,7 +311,7 @@ export async function statementPdfBlob(st) {
         rule(y + block.height - 8);
         y += block.height;
       } else if (block.kind === 'subtotal') {
-        x.fillStyle = '#1f3a5f'; x.font = '700 38px Cairo, Tahoma, sans-serif';
+        x.fillStyle = '#4a3a12'; x.font = '700 38px Cairo, Tahoma, sans-serif';
         x.textAlign = 'right'; x.fillText(block.text, W - M - 18, y + 48);
         x.textAlign = 'left'; x.fillText(formatEGP(block.amount), M + 18, y + 48);
         rule(y + 68);
@@ -302,8 +321,8 @@ export async function statementPdfBlob(st) {
         block.rows.forEach(([label, value]) => {
           const big = label === 'الإجمالي النهائي' || label === 'صافي المستحق';
           x.font = `700 ${big ? 46 : 38}px Cairo, Tahoma, sans-serif`;
-          x.fillStyle = '#6b7280'; x.textAlign = 'right'; x.fillText(label, W - M, y + 48);
-          x.fillStyle = label === 'المحصَّل' ? '#067647' : '#1c1f24';
+          x.fillStyle = '#6b6250'; x.textAlign = 'right'; x.fillText(label, W - M, y + 48);
+          x.fillStyle = label === 'المحصَّل' ? '#0e7a3c' : '#1c1f24';
           x.textAlign = 'left'; x.fillText(formatEGP(value), M, y + 48);
           rule(y + 72);
           y += 92;
@@ -312,7 +331,7 @@ export async function statementPdfBlob(st) {
       }
     }
 
-    x.fillStyle = '#6b7280'; x.textAlign = 'center';
+    x.fillStyle = '#6b6250'; x.textAlign = 'center';
     x.font = '400 32px Cairo, Tahoma, sans-serif';
     if (pageIndex === pages.length - 1) x.fillText('شكراً لتعاملكم معنا', W / 2, H - 112);
     x.fillText(`صفحة ${pageIndex + 1} من ${pages.length}`, W / 2, H - 62);
