@@ -4,6 +4,7 @@ import { TX_TYPES, PROJECT_STATUS } from '../core/schema.js';
 import { projectSummary, partyLedger, finalStatementSummary } from '../core/calc.js';
 import { toPiasters, formatEGP } from '../core/money.js';
 import { buildTransaction, visibleFields } from './txform.js';
+import { buildClientStatement, statementText, statementPdfBlob } from './statement.js';
 
 let repo;
 const $ = (id) => document.getElementById(id);
@@ -22,12 +23,26 @@ function h(tag, attrs = {}, ...kids) {
   for (const k of kids.flat()) if (k != null && k !== false) el.append(k.nodeType ? k : document.createTextNode(String(k)));
   return el;
 }
-const toast = (msg) => { const t = $('toast'); t.textContent = msg; t.classList.add('on'); setTimeout(() => t.classList.remove('on'), 2200); };
+const toast = (msg) => { feedback('ok'); const t = $('toast'); t.textContent = msg; t.classList.add('on'); setTimeout(() => t.classList.remove('on'), 2200); };
 const money = (p) => formatEGP(p);
 const today = () => new Date().toISOString().slice(0, 10);
 const typeLabel = (t) => TX_TYPES[t]?.label ?? t;
 const STATUS_AR = { active: 'جارٍ', paused: 'متوقف', done: 'منتهٍ', archived: 'مؤرشف' };
 const KIND_AR = { supplier: 'مورد', contractor: 'مقاول', craftsman: 'صنايعي' };
+const prefs = { sound: () => ls.get('sound') !== '0', vib: () => ls.get('vib') !== '0' };
+let audioCtx;
+function feedback(kind = 'tap') {
+  if (prefs.vib() && navigator.vibrate) navigator.vibrate(kind === 'ok' ? [18, 40, 18] : 12);
+  if (!prefs.sound()) return;
+  try {
+    audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+    const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+    o.frequency.value = kind === 'ok' ? 880 : 520; o.type = 'sine';
+    g.gain.setValueAtTime(0.06, audioCtx.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime + 0.12);
+    o.connect(g).connect(audioCtx.destination); o.start(); o.stop(audioCtx.currentTime + 0.13);
+  } catch {}
+}
 const ls = { get: (k) => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch {} } };
 
 function field(label, input) { return h('div', {}, h('label', {}, label), input); }
@@ -51,18 +66,26 @@ async function render() {
   for (const [re, fn] of routes) {
     const m = re.exec(path);
     if (m) {
-      $('back').classList.toggle('hide', path === '/');
+      $('back').textContent = path === '/' ? '⌂ الرئيسية' : '› رجوع';
       const out = await fn(m, query);
       $('title').textContent = out.title;
-      main.replaceChildren(out.view);
+      out.view.classList.add('view'); main.replaceChildren(out.view);
       window.scrollTo(0, 0);
       return;
     }
   }
   location.hash = '#/';
 }
-$('back').addEventListener('click', () => history.length > 1 ? history.back() : (location.hash = '#/'));
+$('back').addEventListener('click', () => {
+  if ((location.hash.replace(/^#/, '') || '/') === '/') return;
+  history.length > 1 ? history.back() : (location.hash = '#/');
+});
+const soundBtn = $('sound');
+const drawSound = () => { soundBtn.textContent = prefs.sound() ? '🔊' : '🔇'; soundBtn.setAttribute('aria-label', prefs.sound() ? 'كتم الصوت' : 'تشغيل الصوت'); };
+soundBtn.addEventListener('click', () => { ls.set('sound', prefs.sound() ? '0' : '1'); drawSound(); feedback('tap'); });
+drawSound();
 window.addEventListener('hashchange', render);
+document.addEventListener('click', (e) => { if (e.target.closest('button,.btn,.tile,.item')) feedback('tap'); });
 
 // ---------- الرئيسية ----------
 route(/^\/$/, async () => {
@@ -73,18 +96,65 @@ route(/^\/$/, async () => {
     v.append(h('div', { class: 'banner' }, last ? 'مضى أكثر من أسبوع على آخر نسخة احتياطية.' : 'لم تأخذ نسخة احتياطية بعد.', ' ',
       h('a', { href: '#/settings' }, 'خذ نسخة الآن')));
   }
+  const [projects, txs] = await Promise.all([repo.list('projects'), repo.list('transactions')]);
+  const liveP = projects.filter((p) => !p.archived);
+  const all = projectSummary(txs.filter((t) => liveP.some((p) => p.id === t.projectId)), null);
+  v.append(h('div', { class: 'stats' },
+    h('div', { class: 'stat' }, h('b', {}, String(liveP.length)), h('small', {}, 'مشروع')),
+    h('div', { class: 'stat' }, h('b', {}, money(all.cost)), h('small', {}, 'إجمالي التكلفة')),
+    h('div', { class: 'stat' }, h('b', {}, money(all.netDue)), h('small', {}, 'صافي المستحق'))));
+  const tile = (href, icon, label, pri) => h('a', { class: 'tile' + (pri ? ' pri' : ''), href }, h('span', { class: 'tic' }, icon), label);
   v.append(h('div', { class: 'grid' },
-    h('a', { class: 'tile', href: '#/projects' }, 'مشروعاتي'),
-    h('a', { class: 'tile pri', href: '#/tx/new' }, 'إضافة مصروف'),
-    h('a', { class: 'tile', href: '#/tx/new?scan=1' }, 'تصوير فاتورة'),
-    h('a', { class: 'tile', href: '#/soon' }, 'المقايسات', h('small', {}, 'المرحلة الخامسة')),
-    h('a', { class: 'tile', href: '#/parties' }, 'الموردون والمقاولون'),
-    h('a', { class: 'tile', href: '#/soon' }, 'التقارير', h('small', {}, 'المرحلة الخامسة')),
+    tile('#/projects', '🏗️', 'مشروعاتي'),
+    tile('#/tx/new', '➕', 'إضافة مصروف', true),
+    tile('#/tx/new?scan=1', '📷', 'تصوير فاتورة'),
+    tile('#/items', '🚪', 'بوابة البنود'),
+    tile('#/statements', '🧾', 'الكشوف النهائية'),
+    tile('#/parties', '👷', 'الموردون والمقاولون'),
+    tile('#/reports', '📊', 'التقارير'),
   ));
   v.append(h('a', { class: 'btn', href: '#/settings' }, 'الإعدادات والنسخ الاحتياطي'));
   return { title: 'الرئيسية', view: v };
 });
-route(/^\/soon$/, async () => ({ title: 'قريباً', view: h('div', { class: 'empty' }, 'هذا القسم يُبنى في المرحلة الخامسة.') }));
+route(/^\/reports$/, async () => {
+  const [projects, txs, items] = await Promise.all([repo.list('projects'), repo.list('transactions'), repo.list('items')]);
+  const v = h('div');
+  const byItem = new Map();
+  for (const t of txs.filter((t) => !t.archived && TX_TYPES[t.type]?.kind === 'cost'))
+    byItem.set(t.itemId || '', (byItem.get(t.itemId || '') || 0) + t.amount);
+  const itemName = Object.fromEntries(items.map((i) => [i.id, i.name]));
+  v.append(h('h2', {}, 'التكلفة حسب البند'));
+  const c1 = h('div', { class: 'card' });
+  const rows = [...byItem.entries()].sort((a, b) => b[1] - a[1]);
+  if (!rows.length) c1.append(h('div', { class: 'empty' }, 'لا توجد تكاليف بعد.'));
+  for (const [id, amt] of rows) c1.append(h('div', { class: 'row' }, h('span', { class: 'k' }, itemName[id] || 'بدون بند'), h('span', { class: 'num' }, money(amt))));
+  v.append(c1, h('h2', {}, 'حسب المشروع'));
+  const c2 = h('div', { class: 'card' });
+  for (const p of projects.filter((p) => !p.archived)) {
+    const s = projectSummary(txs.filter((t) => t.projectId === p.id), null);
+    c2.append(h('a', { class: 'item', href: `#/project/${p.id}` },
+      h('div', {}, h('div', {}, p.name), h('div', { class: 'sub' }, `المحصَّل ${money(s.collected)}`)),
+      h('div', { class: 'num' }, money(s.cost))));
+  }
+  if (!c2.children.length) c2.append(h('div', { class: 'empty' }, 'لا توجد مشروعات.'));
+  v.append(c2);
+  return { title: 'التقارير', view: v };
+});
+route(/^\/statements$/, async () => {
+  const [projects, statements] = await Promise.all([repo.list('projects'), repo.list('statements')]);
+  const v = h('div');
+  const finals = statements.filter((x) => x.kind === 'final').sort((a, b) => (b.approvedAt || '').localeCompare(a.approvedAt || ''));
+  const c = h('div', { class: 'card' });
+  if (!finals.length) c.append(h('div', { class: 'empty' }, 'لا توجد كشوف نهائية مقفولة بعد. اقفل كشفًا من داخل المشروع.'));
+  for (const st of finals) {
+    const p = projects.find((x) => x.id === st.projectId);
+    c.append(h('a', { class: 'item', href: `#/final/${st.projectId}` },
+      h('div', {}, h('div', {}, p?.name || 'مشروع'), h('div', { class: 'sub' }, `نسخة ${st.revision} • ${new Date(st.approvedAt).toLocaleDateString('ar-EG')}`)),
+      h('div', { class: 'num' }, money(st.summary.totalAfterProfit ?? st.summary.clientTotal))));
+  }
+  v.append(c);
+  return { title: 'الكشوف النهائية', view: v };
+});
 
 // ---------- المشروعات ----------
 route(/^\/projects$/, async () => {
@@ -100,6 +170,12 @@ route(/^\/projects$/, async () => {
       h('div', { class: 'num' }, money(s.cost))));
   }
   if (live.length) v.append(c);
+  const search = h('input', { type: 'search', placeholder: 'ابحث عن مشروع أو عميل…', class: 'search' });
+  search.addEventListener('input', () => {
+    const q = search.value.trim();
+    for (const el of c.children) el.style.display = !q || el.textContent.includes(q) ? '' : 'none';
+  });
+  if (live.length) v.prepend(search);
   v.append(h('a', { class: 'btn pri', href: '#/project-form' }, '+ مشروع جديد'));
   return { title: 'مشروعاتي', view: v };
 });
@@ -186,7 +262,7 @@ route(/^\/tx\/(.+)$/, async (m, q) => {
           ? [{ desc: existing.description || '', qty: existing.qty, unitPrice: existing.unitPrice, amount: existing.amount }] : []))
           .map((d) => ({ desc: d.desc || '', qty: d.qty != null ? String(d.qty) : '', price: d.unitPrice != null ? String(d.unitPrice / 100) : '',
             total: String(d.amount / 100), _edited: !(d.qty != null && d.unitPrice != null && Math.round(d.qty * d.unitPrice) === d.amount) })) }
-    : { id: newId(), projectId: q.get('project') || ls.get('lastProject') || live[0].id, date: today(), type: ls.get('lastType') || 'petty', pay: 'paid', method: 'cash', details: [] };
+    : { id: newId(), projectId: q.get('project') || ls.get('lastProject') || live[0].id, date: today(), type: ls.get('lastType') || 'petty', pay: 'paid', method: 'cash', details: [], itemId: q.get('item') || undefined };
   let file = null;
   const view = h('div');
 
@@ -277,9 +353,20 @@ route(/^\/tx\/(.+)$/, async (m, q) => {
     if (f.includes('method') || (f.includes('pay'))) {
       body.append(field('طريقة الدفع', bind(select([['cash', 'نقداً'], ['transfer', 'تحويل'], ['cheque', 'شيك'], ['wallet', 'محفظة']], st.method || 'cash'), 'method')));
     }
+    if (q.get('scan')) body.append(h('div', { class: 'banner' }, 'صوّر الفاتورة من خانة «صورة الفاتورة» تحت، ثم أكمل البيانات واحفظ.'));
     const fin = h('input', { type: 'file', accept: 'image/*,application/pdf', capture: 'environment' });
     fin.addEventListener('change', () => { file = fin.files[0] || null; });
     body.append(field(existing?.attachmentId ? 'استبدال صورة الفاتورة أو PDF' : 'صورة الفاتورة أو PDF (اختياري)', fin));
+    if (existing?.attachmentId) {
+      const attBtn = h('button', { class: 'btn', type: 'button' }, 'عرض صورة الفاتورة المرفقة');
+      attBtn.addEventListener('click', () => guard(attBtn, async () => {
+        const att = await repo.get('attachments', existing.attachmentId);
+        if (!att?.blob) throw new Error('المرفق غير موجود');
+        const url = URL.createObjectURL(att.blob);
+        window.open(url, '_blank');
+      }));
+      body.append(attBtn);
+    }
     body.append(field('ملاحظات (اختياري)', bind(h('textarea', {}, st.notes || ''), 'notes')));
 
     const save = h('button', { class: 'btn pri' }, 'حفظ');
@@ -370,6 +457,39 @@ route(/^\/final\/(.+)$/, async (m) => {
   v.append(h('div', { class: 'banner' }, 'اكتب النسبة المئوية وستُضاف على الإجمالي عند قفل الكشف النهائي.'),
     field('النسبة المئوية المضافة على الإجمالي %', pctIn), rows, closeBtn);
   drawRows();
+  // طباعة ومشاركة كشف العميل: الإجمالي النهائي فقط، بلا نسبة ولا أسعار مورد.
+  const clientStatement = () => {
+    const bp = pctBp();
+    if (closed && bp == null) return buildClientStatement(p, closed.summary, { revision: closed.revision, date: closed.approvedAt.slice(0, 10) });
+    if (bp == null || bp < 0 || bp > 10000) throw new Error('اكتب النسبة أولًا، أو اقفل الكشف ثم اطبعه');
+    return buildClientStatement(p, finalStatementSummary(txs, bp));
+  };
+  const sharePdf = async (viaWhatsApp) => {
+    const st = clientStatement();
+    const blob = await statementPdfBlob(st);
+    const file = new File([blob], `الكشف-النهائي-${p.name}.pdf`, { type: 'application/pdf' });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      await navigator.share({ files: [file], title: st.title, text: statementText(st) });
+    } else {
+      const url = URL.createObjectURL(blob);
+      const a = h('a', { href: url, download: file.name }); document.body.append(a); a.click(); a.remove();
+      if (viaWhatsApp) window.open('https://wa.me/?text=' + encodeURIComponent(statementText(st)), '_blank');
+      toast('نزّل ملف PDF، أرفقه في واتساب يدويًا');
+    }
+  };
+  const printBtn = h('button', { class: 'btn' }, '🖨️ طباعة الكشف النهائي');
+  printBtn.addEventListener('click', () => guard(printBtn, async () => {
+    const st = clientStatement();
+    const blob = await statementPdfBlob(st);
+    const url = URL.createObjectURL(blob);
+    const w = window.open(url, '_blank');
+    if (!w) { const a = h('a', { href: url, download: `الكشف-النهائي-${p.name}.pdf` }); document.body.append(a); a.click(); a.remove(); }
+  }));
+  const shareBtn = h('button', { class: 'btn pri' }, 'مشاركة PDF');
+  shareBtn.addEventListener('click', () => guard(shareBtn, () => sharePdf(false)));
+  const waBtn = h('button', { class: 'btn wa' }, 'واتساب');
+  waBtn.addEventListener('click', () => guard(waBtn, () => sharePdf(true)));
+  v.append(h('div', { class: 'actions' }, printBtn, shareBtn, waBtn));
   if (closed) {
     const sm = closed.summary;
     v.append(h('h2', {}, `آخر كشف نهائي مقفول (نسخة ${closed.revision})`),
@@ -381,6 +501,84 @@ route(/^\/final\/(.+)$/, async (m) => {
         h('div', { class: 'row' }, h('span', { class: 'k' }, 'صافي المستحق'), h('span', { class: 'num big' }, money(sm.netDue)))));
   }
   return { title: 'الكشف النهائي — ' + p.name, view: v };
+});
+
+// ---------- بوابات البنود ----------
+// كل بند له بوابة خاصة: كل حركاته وتفاصيله وإجماليه، وكل حركة قابلة للتعديل والأرشفة من بوابتها.
+route(/^\/items$/, async () => {
+  const [items, txs] = await Promise.all([repo.list('items'), repo.list('transactions')]);
+  const v = h('div');
+  const live = items.filter((i) => !i.archived).sort((a, b) => a.order - b.order);
+  const grid = h('div', { class: 'grid' });
+  for (const i of live) {
+    const mine = txs.filter((t) => t.itemId === i.id && !t.archived && TX_TYPES[t.type]?.kind === 'cost');
+    const total = mine.reduce((sum, t) => sum + t.amount, 0);
+    const ICONS = [['ألوميتال','🪟'],['رخام','🪨'],['سيراميك','⬜'],['بورسلين','⬜'],['دهان','🎨'],['كهرب','💡'],['سباك','🚿'],['نجار','🚪'],['أبواب','🚪'],['جبس','🏛️'],['أسقف','🏛️'],['عزل','🛡️'],['حداد','🔩'],['تكييف','❄️'],['زجاج','🪞'],['أرضي','🟫'],['بناء','🧱'],['محارة','🧱'],['تكسير','⛏️'],['نظافة','🧹'],['تسليم','🔑']];
+    const icon = (ICONS.find(([k]) => i.name.includes(k)) || [null, '🧱'])[1];
+    grid.append(h('a', { class: 'tile gate' + (mine.length ? ' live' : ''), href: `#/item/${i.id}` },
+      mine.length ? h('span', { class: 'badge' }, String(mine.length)) : null,
+      h('span', { class: 'tic' }, icon), h('span', { class: 'gname' }, i.name),
+      h('small', {}, mine.length ? money(total) : 'لا حركات بعد')));
+  }
+  const search = h('input', { type: 'search', placeholder: 'ابحث عن بند… ألوميتال، دهانات…', class: 'search' });
+  search.addEventListener('input', () => { const q = search.value.trim();
+    for (const el of grid.children) el.style.display = !q || el.textContent.includes(q) ? '' : 'none'; });
+  v.append(h('div', { class: 'hint gate-hint' }, 'كل بند معمول له بوابة خاصة: دوس عليه تشوف كل حركاته وتفاصيله وتعدّلها.'), search, grid);
+  const add = h('button', { class: 'btn pri' }, '+ بند جديد');
+  add.addEventListener('click', () => guard(add, async () => {
+    const name = (prompt('اسم البند الجديد') || '').trim();
+    if (!name) return;
+    const rec = await repo.put('items', { name, order: items.length, archived: false });
+    location.hash = `#/item/${rec.id}`;
+  }));
+  v.append(add);
+  return { title: 'بوابة البنود', view: v };
+});
+route(/^\/item\/(.+)$/, async (m) => {
+  const id = m[1];
+  const item = await repo.get('items', id);
+  if (!item) return { title: 'غير موجود', view: h('div', { class: 'empty' }, 'البند غير موجود.') };
+  const [txs, projects, parties] = await Promise.all([repo.list('transactions'), repo.list('projects'), repo.list('parties')]);
+  const pn = Object.fromEntries(projects.map((x) => [x.id, x.name]));
+  const partyName = Object.fromEntries(parties.map((x) => [x.id, x.name]));
+  const mine = txs.filter((t) => t.itemId === id && !t.archived)
+    .sort((a, b) => (b.date || '').localeCompare(a.date || '') || (b.createdAt || '').localeCompare(a.createdAt || ''));
+  const total = mine.filter((t) => TX_TYPES[t.type]?.kind === 'cost').reduce((sum, t) => sum + t.amount, 0);
+  const v = h('div');
+  v.append(h('div', { class: 'stats' },
+    h('div', { class: 'stat' }, h('b', {}, String(mine.length)), h('small', {}, 'حركة')),
+    h('div', { class: 'stat' }, h('b', {}, money(total)), h('small', {}, 'إجمالي البند')),
+    h('div', { class: 'stat' }, h('b', {}, String(new Set(mine.map((t) => t.projectId)).size)), h('small', {}, 'مشروع'))));
+  v.append(h('a', { class: 'btn pri', href: `#/tx/new?item=${id}` }, `+ حركة جديدة في ${item.name}`));
+  v.append(h('h2', {}, 'كل حركات البند'));
+  const list = h('div', { class: 'card' });
+  if (!mine.length) list.append(h('div', { class: 'empty' }, 'لا توجد حركات في هذا البند بعد.'));
+  for (const t of mine) {
+    const details = (t.details || []).map((d) =>
+      [d.desc, d.qty != null ? `${d.qty} م` : '', d.unitPrice != null ? `× ${money(d.unitPrice)}` : '', `= ${money(d.amount)}`].filter(Boolean).join(' '));
+    const archiveBtn = h('button', { class: 'mini bad', type: 'button' }, 'أرشفة');
+    archiveBtn.addEventListener('click', (e) => { e.preventDefault(); guard(archiveBtn, async () => {
+      if (!confirm('أرشفة هذه الحركة؟ تخرج من الحسابات ولا تُحذف نهائيًا.')) return;
+      await repo.archive('transactions', t.id); toast('تمت الأرشفة'); render();
+    }); });
+    list.append(h('div', { class: 'gate-row' },
+      h('a', { class: 'item grow', href: `#/tx/${t.id}` },
+        h('div', {}, h('div', {}, t.description || typeLabel(t.type)),
+          h('div', { class: 'sub' }, [t.date, pn[t.projectId], typeLabel(t.type), partyName[t.partyId]].filter(Boolean).join(' • ')),
+          details.length && h('div', { class: 'sub details-list' }, details.map((d) => h('div', {}, '• ' + d)))),
+        h('div', { class: 'num' }, money(t.amount))),
+      h('div', { class: 'gate-actions' },
+        h('a', { class: 'mini', href: `#/tx/${t.id}` }, 'تعديل'), archiveBtn)));
+  }
+  v.append(list);
+  const rename = h('button', { class: 'btn' }, 'تعديل اسم البند');
+  rename.addEventListener('click', () => guard(rename, async () => {
+    const name = (prompt('اسم البند', item.name) || '').trim();
+    if (!name || name === item.name) return;
+    await repo.put('items', { ...item, name }); toast('تم الحفظ'); render();
+  }));
+  v.append(rename);
+  return { title: 'بوابة ' + item.name, view: v };
 });
 
 // ---------- الموردون والمقاولون ----------
@@ -460,7 +658,12 @@ route(/^\/settings$/, async () => {
     title: 'الإعدادات',
     view: h('div', {},
       h('div', { class: 'card' }, h('div', { class: 'row' }, h('span', { class: 'k' }, 'آخر نسخة احتياطية'), h('span', {}, last ? new Date(last).toLocaleString('ar-EG') : 'لا توجد'))),
-      exp, h('h2', {}, 'الاستعادة'), fin, imp,
+      exp,
+      h('h2', {}, 'الصوت والاهتزاز'),
+      h('div', { class: 'card' },
+        h('label', { class: 'check' }, (() => { const c = h('input', { type: 'checkbox' }); c.checked = prefs.sound(); c.addEventListener('change', () => { ls.set('sound', c.checked ? '1' : '0'); drawSound(); }); return c; })(), ' أصوات الخطوات'),
+        h('label', { class: 'check' }, (() => { const c = h('input', { type: 'checkbox' }); c.checked = prefs.vib(); c.addEventListener('change', () => { ls.set('vib', c.checked ? '1' : '0'); feedback('tap'); }); return c; })(), ' اهتزاز عند الضغط')),
+      h('h2', {}, 'الاستعادة'), fin, imp,
       h('h2', {}, 'تثبيت التطبيق على الآيفون'),
       h('div', { class: 'card sub' }, 'افتح الرابط في Safari، ثم اضغط زر المشاركة، ثم «إضافة إلى الشاشة الرئيسية».')),
   };

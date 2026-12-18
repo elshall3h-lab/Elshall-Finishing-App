@@ -1,8 +1,8 @@
 // عامل الخدمة: يخزّن ملفات التطبيق ليعمل بدون إنترنت. البيانات نفسها في IndexedDB وليست هنا.
-const CACHE = 'finishing-shell-iphone-v2';
+const CACHE = 'finishing-shell-iphone-v3';
 const FILES = [
   './', './index.html', './styles.css', './manifest.webmanifest',
-  './src/ui/app.js', './src/ui/txform.js',
+  './src/ui/app.js', './src/ui/txform.js', './src/ui/statement.js',
   './src/core/money.js', './src/core/schema.js', './src/core/calc.js',
   './src/db/repo.js', './src/db/idb-adapter.js',
 ];
