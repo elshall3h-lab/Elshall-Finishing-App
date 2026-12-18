@@ -31,18 +31,19 @@ export function statementText(st) {
 
 // رسم الكشف على Canvas (العربية تتشكّل بمحرك المتصفح) ثم تضمينه صورة في PDF حقيقي.
 export async function statementPdfBlob(st) {
+  try { await document.fonts.load('700 64px Cairo'); await document.fonts.load('400 42px Cairo'); } catch {}
   const W = 1240, H = 1754;
   const c = document.createElement('canvas'); c.width = W; c.height = H;
   const x = c.getContext('2d');
   x.fillStyle = '#ffffff'; x.fillRect(0, 0, W, H);
   x.fillStyle = '#1f3a5f'; x.fillRect(0, 0, W, 190);
   x.fillStyle = '#ffffff'; x.textAlign = 'center';
-  x.font = '700 64px system-ui, Tahoma, sans-serif';
+  x.font = '700 64px Cairo, Tahoma, sans-serif';
   x.fillText(st.title, W / 2, 118);
   x.fillStyle = '#1c1f24'; x.textAlign = 'right';
   let y = 300;
   const line = (label, value, bold = false, big = false) => {
-    x.font = `${bold ? '700' : '400'} ${big ? 52 : 42}px system-ui, Tahoma, sans-serif`;
+    x.font = `${bold ? '700' : '400'} ${big ? 52 : 42}px Cairo, Tahoma, sans-serif`;
     x.fillStyle = '#6b7280'; x.fillText(label, W - 90, y);
     x.fillStyle = '#1c1f24'; x.textAlign = 'left'; x.fillText(String(value), 90, y);
     x.textAlign = 'right';
@@ -56,7 +57,7 @@ export async function statementPdfBlob(st) {
   y += 40;
   st.rows.forEach(([k, v], i) => line(k, formatEGP(v), true, i !== 1));
   x.fillStyle = '#6b7280'; x.textAlign = 'center';
-  x.font = '400 34px system-ui, Tahoma, sans-serif';
+  x.font = '400 34px Cairo, Tahoma, sans-serif';
   x.fillText('شكراً لتعاملكم معنا', W / 2, H - 120);
 
   const jpeg = await new Promise((res) => c.toBlob(res, 'image/jpeg', 0.92));

@@ -149,7 +149,7 @@ route(/^\/statements$/, async () => {
   for (const st of finals) {
     const p = projects.find((x) => x.id === st.projectId);
     c.append(h('a', { class: 'item', href: `#/final/${st.projectId}` },
-      h('div', {}, h('div', {}, p?.name || 'مشروع'), h('div', { class: 'sub' }, `نسخة ${st.revision} • ${new Date(st.approvedAt).toLocaleDateString('ar-EG')}`)),
+      h('div', {}, h('div', {}, p?.name || 'مشروع'), h('div', { class: 'sub' }, `نسخة ${st.revision} • ${new Date(st.approvedAt).toLocaleDateString('ar-EG-u-nu-latn')}`)),
       h('div', { class: 'num' }, money(st.summary.totalAfterProfit ?? st.summary.clientTotal))));
   }
   v.append(c);
@@ -494,7 +494,7 @@ route(/^\/final\/(.+)$/, async (m) => {
     const sm = closed.summary;
     v.append(h('h2', {}, `آخر كشف نهائي مقفول (نسخة ${closed.revision})`),
       h('div', { class: 'card' },
-        h('div', { class: 'row' }, h('span', { class: 'k' }, 'تاريخ القفل'), h('span', {}, new Date(closed.approvedAt).toLocaleString('ar-EG'))),
+        h('div', { class: 'row' }, h('span', { class: 'k' }, 'تاريخ القفل'), h('span', {}, new Date(closed.approvedAt).toLocaleString('ar-EG-u-nu-latn'))),
         h('div', { class: 'row' }, h('span', { class: 'k' }, 'النسبة المضافة'), h('span', { class: 'num' }, `${(sm.profit?.percentBp ?? 0) / 100}%`)),
         h('div', { class: 'row' }, h('span', { class: 'k' }, 'الإجمالي النهائي'), h('span', { class: 'num big' }, money(sm.totalAfterProfit ?? sm.clientTotal))),
         h('div', { class: 'row' }, h('span', { class: 'k' }, 'المحصَّل من العميل'), h('span', { class: 'num pos' }, money(sm.collected))),
@@ -657,7 +657,7 @@ route(/^\/settings$/, async () => {
   return {
     title: 'الإعدادات',
     view: h('div', {},
-      h('div', { class: 'card' }, h('div', { class: 'row' }, h('span', { class: 'k' }, 'آخر نسخة احتياطية'), h('span', {}, last ? new Date(last).toLocaleString('ar-EG') : 'لا توجد'))),
+      h('div', { class: 'card' }, h('div', { class: 'row' }, h('span', { class: 'k' }, 'آخر نسخة احتياطية'), h('span', {}, last ? new Date(last).toLocaleString('ar-EG-u-nu-latn') : 'لا توجد'))),
       exp,
       h('h2', {}, 'الصوت والاهتزاز'),
       h('div', { class: 'card' },
@@ -676,7 +676,11 @@ route(/^\/settings$/, async () => {
     repo = new Repo(adapter);
     await repo.init();
     if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
-    if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+    if ('serviceWorker' in navigator) {
+      let reloaded = false;
+      navigator.serviceWorker.addEventListener('controllerchange', () => { if (!reloaded) { reloaded = true; location.reload(); } });
+      navigator.serviceWorker.register('sw.js').then((reg) => reg.update()).catch(() => {});
+    }
     await render();
   } catch (e) {
     main.replaceChildren(h('div', { class: 'banner' }, 'تعذر فتح قاعدة البيانات: ' + (e.message || e)));

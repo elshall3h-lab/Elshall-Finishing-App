@@ -1,10 +1,15 @@
-// عامل الخدمة: يخزّن ملفات التطبيق ليعمل بدون إنترنت. البيانات نفسها في IndexedDB وليست هنا.
-const CACHE = 'finishing-shell-iphone-v3';
+// عامل الخدمة: الشبكة أولًا لملفات التطبيق حتى يصل التحديث عند القفل والفتح،
+// والكاش احتياطي للعمل بدون إنترنت. البيانات نفسها في IndexedDB وليست هنا.
+const CACHE = 'finishing-shell-iphone-v4';
 const FILES = [
   './', './index.html', './styles.css', './manifest.webmanifest',
   './src/ui/app.js', './src/ui/txform.js', './src/ui/statement.js',
   './src/core/money.js', './src/core/schema.js', './src/core/calc.js',
   './src/db/repo.js', './src/db/idb-adapter.js',
+  './fonts/cairo-arabic-400-normal.woff2', './fonts/cairo-arabic-600-normal.woff2',
+  './fonts/cairo-arabic-700-normal.woff2', './fonts/cairo-arabic-800-normal.woff2',
+  './fonts/cairo-latin-400-normal.woff2', './fonts/cairo-latin-600-normal.woff2',
+  './fonts/cairo-latin-700-normal.woff2', './fonts/cairo-latin-800-normal.woff2',
 ];
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES)).then(() => self.skipWaiting()));
@@ -14,5 +19,14 @@ self.addEventListener('activate', (e) => {
 });
 self.addEventListener('fetch', (e) => {
   if (e.request.method !== 'GET') return;
-  e.respondWith(caches.match(e.request).then((hit) => hit || fetch(e.request)));
+  // الشبكة أولًا: أي نسخة جديدة على الرابط تصل فورًا، والكاش للأوفلاين فقط.
+  e.respondWith(
+    fetch(e.request).then((res) => {
+      if (res && res.ok) {
+        const copy = res.clone();
+        caches.open(CACHE).then((c) => c.put(e.request, copy));
+      }
+      return res;
+    }).catch(() => caches.match(e.request).then((hit) => hit || caches.match('./index.html')))
+  );
 });

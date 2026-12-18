@@ -25,7 +25,7 @@ export function toPiasters(input) {
 }
 
 export function formatEGP(piasters) {
-  const n = new Intl.NumberFormat('ar-EG', {
+  const n = new Intl.NumberFormat('en-US', {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   }).format(piasters / 100);
