@@ -8,6 +8,7 @@ import { buildClientStatement, statementShareText, statementPdfBlob, formatQtyUn
 import { DETAIL_UNITS, normalizeUnit, qtyLabel, priceLabel, qtyUnitText } from '../core/units.js';
 import { buildInternalReport, reportPdfBlob } from './report.js';
 import { HELP_SECTIONS, helpSectionForPath } from './help.js';
+import { openDocumentCamera } from './camera.js';
 import * as Drive from '../drive.js';
 
 let repo;
@@ -650,7 +651,20 @@ route(/^\/tx\/(.+)$/, async (m, q) => {
     camBtn.addEventListener('click', () => camIn.click());
     const upBtn = h('button', { class: 'btn', type: 'button' }, '📁 رفع صورة أو PDF من الفون');
     upBtn.addEventListener('click', () => upIn.click());
-    attBox.append(h('div', { class: 'actions2' }, camBtn, upBtn), camIn, upIn, fileList);
+    // كاميرا الشال الذكية: معاينة وزوايا وقص ومنظور وبوابة وضوح، وتحفظ
+    // الأصل والمصححة معًا. تصوير النظام والرفع يفضلان بديلين دائمين.
+    const smartBtn = h('button', { class: 'btn pri', type: 'button' }, '✨ كاميرا الشال الذكية');
+    smartBtn.addEventListener('click', () => guard(smartBtn, async () => {
+      await openDocumentCamera({
+        onSystemCamera: () => camIn.click(),
+        onSave: async ({ originalFile, correctedFile }) => {
+          newFiles.push(originalFile, correctedFile);
+          drawAttList();
+          toast('تم حفظ أصل الفاتورة والمصححة — سيُحفظان مع الحركة');
+        },
+      });
+    }));
+    attBox.append(smartBtn, h('div', { class: 'actions2' }, camBtn, upBtn), camIn, upIn, fileList);
     body.append(attBox);
     drawAttList();
     body.append(field('ملاحظات (اختياري)', bind(h('textarea', {}, st.notes || ''), 'notes')));
