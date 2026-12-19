@@ -8,6 +8,7 @@ import { buildClientStatement, statementShareText, statementPdfBlob, formatQtyUn
 import { DETAIL_UNITS, normalizeUnit, qtyLabel, priceLabel, qtyUnitText } from '../core/units.js';
 import { buildInternalReport, reportPdfBlob } from './report.js';
 import { HELP_SECTIONS, helpSectionForPath } from './help.js';
+import * as Drive from '../drive.js';
 
 let repo;
 const $ = (id) => document.getElementById(id);
@@ -49,7 +50,12 @@ function feedback(kind = 'tap') {
 }
 const ls = { get: (k) => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch {} } };
 
-function field(label, input) { return h('div', {}, h('label', {}, label), input); }
+// التسمية مرتبطة بخانتها (for/id) حتى يقرأها قارئ الشاشة والضغط عليها يركّز الخانة.
+let fieldSeq = 0;
+function field(label, input) {
+  if (input && !input.id) input.id = 'field-' + (++fieldSeq);
+  return h('div', {}, h('label', { for: input?.id }, label), input);
+}
 function select(options, value, attrs = {}) {
   const s = h('select', attrs);
   for (const [v, t] of options) s.append(h('option', { value: v, selected: v === value }, t));
@@ -84,10 +90,10 @@ function statementPaper(st) {
       h('div', { class: 'paper-office' }, 'مكتب الشال للتشطيبات المعمارية'),
       h('div', { class: 'paper-title' }, st.title)),
     h('div', { class: 'paper-body' },
-      row('المشروع', st.projectName),
-      st.client && row('العميل', st.client),
-      st.address && row('العنوان', st.address),
-      row('التاريخ', st.date),
+      row('المشروع', st.projectName, 'val'),
+      st.client && row('العميل', st.client, 'val'),
+      st.address && row('العنوان', st.address, 'val'),
+      row('التاريخ', st.date, 'val'),
       ...(st.groups || []).map(detailTable),
       ...st.rows.map(([k, v]) => row(k, money(v), k === 'المحصَّل' ? 'pos' : (k === 'الإجمالي النهائي' || k === 'صافي المستحق' ? 'big' : ''))),
       h('div', { class: 'paper-foot' }, 'شكراً لتعاملكم معنا')));
@@ -171,7 +177,9 @@ document.addEventListener('click', (e) => { if (e.target.closest('button,.btn,.t
 // ---------- الرئيسية ----------
 route(/^\/$/, async () => {
   const v = h('div');
-  const last = (await repo.get('meta', 'lastBackupAt'))?.value;
+  const manualLast = (await repo.get('meta', 'lastBackupAt'))?.value;
+  const driveLast = driveCfg().enabled ? driveCfg().lastBackupAt : '';
+  const last = [manualLast, driveLast].filter(Boolean).sort().at(-1);
   const days = last ? (Date.now() - new Date(last)) / 864e5 : Infinity;
   if (days > 7) {
     v.append(h('div', { class: 'banner' }, last ? 'مضى أكثر من أسبوع على آخر نسخة احتياطية.' : 'لم تأخذ نسخة احتياطية بعد.', ' ',
@@ -655,7 +663,7 @@ route(/^\/tx\/(.+)$/, async (m, q) => {
 
     if (existing) {
       if (TX_TYPES[existing.type].kind === 'cost') {
-        const rs = select(items.filter((i) => !i.archived).map((i) => [i.id, i.name]), existing.itemId);
+        const rs = select(items.filter((i) => !i.archived).map((i) => [i.id, i.name]), existing.itemId, { 'aria-label': 'البند المراد ترحيل الحركة إليه' });
         const rb = h('button', { class: 'btn' }, 'ترحيل إلى هذا البند');
         rb.addEventListener('click', () => guard(rb, async () => {
           if (!confirm('ترحيل الحركة إلى البند المختار؟ سيتم أخذ نسخة احتياطية أولاً.')) return;
@@ -812,7 +820,7 @@ route(/^\/final\/(.+)$/, async (m) => {
   const closed = statements.filter((x) => x.projectId === id && x.kind === 'final')
     .sort((a, b) => b.revision - a.revision)[0];
   const v = h('div');
-  const pctIn = h('input', { inputmode: 'decimal', placeholder: 'مثال: 10', value: '' });
+  const pctIn = h('input', { inputmode: 'decimal', placeholder: '10', value: '' });
   const rows = h('div', { class: 'card' });
   const pctBp = () => {
     const n = Number(String(pctIn.value || '').replace(/[٠-٩]/g, (d) => '٠١٢٣٤٥٦٧٨٩'.indexOf(d)).replace('٫', '.'));
@@ -1069,25 +1077,284 @@ route(/^\/party\/(.+)$/, async (m) => {
 
 // ---------- الإعدادات والنسخ الاحتياطي ----------
 const blobToDataUrl = (b) => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(b); });
+
+// ---------- النسخ التلقائي على Google Drive ----------
+// مجلد «مشروعات التشطيب - نسخ احتياطية» ومساره مكتوب في الإعدادات،
+// صلاحية drive.file فقط، التوكن في الذاكرة فقط، وJSON اليدوي باقٍ بديلًا.
+let driveBusy = false, driveError = '', driveFiles = [], driveCandidate = null;
+let driveToken = null, driveTokenExp = 0, gisLoading = null;
+function driveCfg() {
+  const base = { clientId: Drive.DEFAULT_CLIENT_ID, enabled: false, folderId: '',
+    lastBackupAt: '', lastFile: '', lastHash: '', lastDaily: '', pending: false };
+  try { return Object.assign(base, JSON.parse(ls.get(Drive.CFG_KEY) || '{}')); }
+  catch { return base; }
+}
+function driveSaveCfg(cfg) { ls.set(Drive.CFG_KEY, JSON.stringify(cfg)); }
+const onSettings = () => (location.hash.replace(/^#/, '') || '/') === '/settings';
+function refreshSettings() { if (onSettings()) render().catch(() => {}); }
+
+// نسخة كاملة قابلة للحفظ: صور الفواتير تتحول dataUrl حتى تعيش في JSON.
+async function snapshotForBackup() {
+  const snap = await repo.exportAll();
+  snap.data.attachments = await Promise.all((snap.data.attachments || []).map(
+    async ({ blob, ...r }) => ({ ...r, dataUrl: blob ? await blobToDataUrl(blob) : null })));
+  return snap;
+}
+async function restoreSnapshot(snap) {
+  Drive.previewSnapshot(snap);
+  snap.data.attachments = await Promise.all((snap.data.attachments || []).map(
+    async ({ dataUrl, ...r }) => ({ ...r, blob: dataUrl ? await (await fetch(dataUrl)).blob() : null })));
+  await repo.restore(snap, true);
+}
+
+function loadGis() {
+  if (window.google?.accounts?.oauth2) return Promise.resolve();
+  if (gisLoading) return gisLoading;
+  gisLoading = new Promise((ok, no) => {
+    const sc = document.createElement('script');
+    sc.src = 'https://accounts.google.com/gsi/client'; sc.async = true; sc.defer = true;
+    // مهلة حتى لا يعلّق الزر صامتًا لو التحميل وقف في النص.
+    const timer = setTimeout(() => { gisLoading = null; sc.remove();
+      no(Error('تعذّر تحميل تسجيل دخول Google؛ تحقق من الإنترنت وحاول تاني')); }, 15000);
+    sc.onload = () => { clearTimeout(timer); ok(); };
+    sc.onerror = () => { clearTimeout(timer); gisLoading = null;
+      no(Error('تعذّر تحميل تسجيل دخول Google؛ تحقق من الإنترنت')); };
+    document.head.appendChild(sc);
+  });
+  return gisLoading;
+}
+function driveRequestToken(interactive) {
+  const cfg = driveCfg();
+  if (driveToken && Date.now() < driveTokenExp - 30000) return Promise.resolve(driveToken);
+  if (!Drive.validClientId(cfg.clientId)) return Promise.reject(Error('إعداد Google غير جاهز'));
+  return loadGis().then(() => new Promise((ok, no) => {
+    const client = google.accounts.oauth2.initTokenClient({ client_id: cfg.clientId, scope: Drive.SCOPE,
+      callback: (r) => {
+        if (r?.access_token) { driveToken = r.access_token; driveTokenExp = Date.now() + ((r.expires_in || 3600) * 1000); ok(driveToken); }
+        else no(Error('لم يكتمل تسجيل دخول Google'));
+      },
+      error_callback: () => no(Error(interactive ? 'لم يكتمل تسجيل دخول Google أو أُلغي'
+        : 'جلسة Google غير متاحة تلقائيًا؛ افتح الإعدادات وسجّل الدخول')) });
+    client.requestAccessToken({ prompt: interactive ? '' : 'none' });
+  }));
+}
+const driveClient = Drive.createClient({ fetch: (...a) => fetch(...a),
+  getToken: (interactive) => driveRequestToken(interactive),
+  onAuthError: () => { driveToken = null; driveTokenExp = 0; } });
+
+async function driveEnsureFolder(interactive) {
+  const cfg = driveCfg();
+  if (cfg.folderId) {
+    try {
+      const f = await driveClient.apiJson('https://www.googleapis.com/drive/v3/files/' +
+        encodeURIComponent(cfg.folderId) + '?fields=id,name,trashed', { interactive });
+      if (f?.id && !f.trashed && f.name === Drive.FOLDER_NAME) {
+        await driveClient.ensureIndex(cfg.folderId, interactive);
+        return cfg.folderId;
+      }
+    } catch (e) { if (e.code === 'DRIVE_AUTH' || e.code === 'DRIVE_OFFLINE') throw e; }
+  }
+  let folder = await driveClient.findFolder(interactive);
+  if (!folder) folder = await driveClient.createFolder(interactive);
+  const next = driveCfg(); next.folderId = folder.id; driveSaveCfg(next);
+  await driveClient.ensureIndex(folder.id, interactive);
+  return folder.id;
+}
+
+async function driveBackupNow(opts = {}) {
+  const cfg = driveCfg();
+  if (!cfg.enabled && opts.kind !== 'safety') {
+    if (opts.manual) throw Error('فعّل النسخ التلقائي أولًا');
+    return { skipped: 'disabled' };
+  }
+  if (navigator.onLine === false) {
+    cfg.pending = true; driveSaveCfg(cfg);
+    driveError = 'في انتظار الإنترنت — بياناتك على الفون محفوظة';
+    refreshSettings();
+    if (opts.manual) throw Error(driveError);
+    return { skipped: 'offline' };
+  }
+  if (driveBusy) return { skipped: 'busy' };
+  driveBusy = true; driveError = '';
+  refreshSettings();
+  try {
+    const snap = await snapshotForBackup();
+    Drive.previewSnapshot(snap);
+    // البصمة على البيانات فقط بلا وقت التصدير، حتى لا تُرفع نسخة بلا تغيير.
+    const hash = await Drive.hashText(JSON.stringify(snap.data));
+    if (!opts.force && hash === cfg.lastHash) {
+      cfg.pending = false; cfg.lastDaily = Drive.dayKey(); driveSaveCfg(cfg);
+      return { skipped: 'unchanged' };
+    }
+    const folderId = await driveEnsureFolder(!!opts.interactive);
+    const name = Drive.fileName(opts.kind);
+    const up = await driveClient.uploadText(folderId, name, JSON.stringify(snap), 'application/json',
+      'نسخة احتياطية من تطبيق مشروعات التشطيب — ' + new Date().toLocaleString('ar-EG-u-nu-latn'),
+      !!opts.interactive);
+    const next = driveCfg();
+    next.lastBackupAt = new Date().toISOString(); next.lastFile = up.name || name;
+    next.lastHash = hash; next.pending = false; next.lastDaily = Drive.dayKey();
+    driveSaveCfg(next);
+    toast('اتنسخت على Google Drive');
+    return { ok: true, file: next.lastFile };
+  } catch (e) {
+    const next = driveCfg(); next.pending = true; driveSaveCfg(next);
+    driveError = e.message || String(e);
+    if (opts.manual) throw e;
+    return { error: driveError };
+  } finally {
+    driveBusy = false;
+    refreshSettings();
+  }
+}
+const driveScheduler = Drive.createScheduler(() => driveBackupNow({ reason: 'change' }), 15000);
+function driveSchedule() {
+  const cfg = driveCfg();
+  if (!cfg.enabled) return;
+  cfg.pending = true; driveSaveCfg(cfg);
+  driveScheduler.schedule();
+}
+window.addEventListener('online', () => {
+  const cfg = driveCfg();
+  if (cfg.enabled && cfg.pending) driveScheduler.now();
+});
+async function driveDailyCheck() {
+  const cfg = driveCfg();
+  if (!cfg.enabled) return;
+  if (cfg.pending || cfg.lastDaily !== Drive.dayKey()) await driveBackupNow({ reason: 'open' });
+}
+
+// لوحة Drive في الإعدادات: المسار المعروف مكتوب، وآخر نسخة ناجحة ظاهرة،
+// ومفاتيح صغيرة أنيقة بهدف لمس كامل، واستعادة بمعاينة قبل الاستبدال.
+function drivePanel() {
+  const cfg = driveCfg();
+  const fmtAt = (v) => v ? new Date(v).toLocaleString('ar-EG-u-nu-latn') : 'لا توجد بعد';
+  const status = driveBusy ? 'جارٍ النسخ إلى Google Drive…'
+    : driveError ? driveError
+    : !cfg.enabled ? 'النسخ التلقائي متوقف. فعّله وسجّل دخول Google مرة واحدة، وبعدها النسخ يشتغل والتطبيق مفتوح.'
+    : cfg.pending ? 'فيه تغييرات لسه ما اتنسختش؛ هتتنسخ تلقائيًا أو اضغط «انسخ الآن».'
+    : 'النسخ التلقائي شغال والتطبيق مفتوح.';
+  const sw = h('input', { type: 'checkbox', id: 'drive-enabled', 'aria-label': 'تفعيل النسخ التلقائي على Google Drive' });
+  sw.checked = cfg.enabled;
+  sw.addEventListener('change', () => {
+    const c = driveCfg(); c.enabled = sw.checked; driveSaveCfg(c); driveError = '';
+    refreshSettings();
+    if (sw.checked) driveSchedule();
+  });
+  const key = (label, fn, cls = '') => {
+    const b = h('button', { class: 'drive-mini ' + cls, type: 'button' }, label);
+    b.addEventListener('click', () => guard(b, fn));
+    return b;
+  };
+  const kids = [
+    h('div', { class: 'drive-head' },
+      h('b', {}, 'النسخ التلقائي على Google Drive'),
+      h('label', { class: 'drive-switch' }, sw, h('span', { 'aria-hidden': 'true' }))),
+    h('div', { class: 'drive-path' },
+      h('span', {}, 'المسار المعروف'),
+      h('b', { dir: 'ltr' }, Drive.PATH_TEXT)),
+    h('div', { class: 'row' }, h('span', { class: 'k' }, 'آخر نسخة ناجحة على Drive'),
+      h('span', {}, fmtAt(cfg.lastBackupAt))),
+    cfg.lastFile && h('div', { class: 'drive-file-name', dir: 'ltr' }, cfg.lastFile),
+    h('div', { class: 'drive-status' + (driveError ? ' bad' : '') }, status),
+    h('div', { class: 'drive-actions' },
+      key('تسجيل دخول Google', async () => {
+        const c = driveCfg(); c.enabled = true; driveSaveCfg(c);
+        await driveRequestToken(true);
+        await driveEnsureFolder(true);
+        await driveBackupNow({ manual: true, interactive: true });
+      }, 'gold'),
+      key('انسخ الآن', async () => {
+        try { await driveBackupNow({ manual: true, interactive: true, force: true }); }
+        catch (e) { driveError = e.message; refreshSettings(); }
+      }),
+      key('نسخ Drive والاستعادة', async () => {
+        try {
+          const folderId = await driveEnsureFolder(true);
+          driveFiles = await driveClient.listBackups(folderId, true);
+          driveError = driveFiles.length ? '' : 'لسه مفيش نسخ على Drive — اضغط «انسخ الآن»';
+        } catch (e) { driveError = e.message; }
+        refreshSettings();
+      }),
+      key('قطع الاتصال', async () => {
+        if (driveToken && window.google?.accounts?.oauth2) google.accounts.oauth2.revoke(driveToken, () => {});
+        driveToken = null; driveTokenExp = 0;
+        const c = driveCfg(); c.enabled = false; driveSaveCfg(c);
+        driveFiles = []; driveCandidate = null; driveError = '';
+        toast('اتقطع اتصال Google Drive');
+        refreshSettings();
+      })),
+  ];
+  if (driveFiles.length) {
+    kids.push(h('div', { class: 'drive-files' }, ...driveFiles.map((f) => {
+      const b = h('button', { class: 'drive-mini', type: 'button' }, 'معاينة واستعادة');
+      b.addEventListener('click', () => guard(b, async () => {
+        try {
+          const data = JSON.parse(await driveClient.downloadText(f.id, true));
+          driveCandidate = { id: f.id, name: f.name, data, preview: Drive.previewSnapshot(data) };
+          driveError = '';
+        } catch (e) { driveCandidate = null; driveError = e.message || 'الملف مش نسخة صالحة لمشروعات التشطيب'; }
+        refreshSettings();
+      }));
+      return h('div', { class: 'drive-file' },
+        h('span', { dir: 'ltr' }, f.name),
+        h('small', {}, f.createdTime ? new Date(f.createdTime).toLocaleString('ar-EG-u-nu-latn') : ''),
+        b);
+    })));
+  }
+  if (driveCandidate) {
+    const p = driveCandidate.preview;
+    const confirmBtn = h('button', { class: 'drive-mini gold', type: 'button' }, 'تأكيد الاستعادة');
+    confirmBtn.addEventListener('click', () => guard(confirmBtn, async () => {
+      try {
+        // نسخة أمان من الحالي على Drive أولًا؛ لو فشلت تتوقف الاستعادة.
+        await driveBackupNow({ manual: true, interactive: true, force: true, kind: 'safety' });
+        await restoreSnapshot(driveCandidate.data);
+        driveCandidate = null; driveFiles = [];
+        toast('اتستعادت النسخة من Google Drive');
+        driveSchedule();
+        location.hash = '#/';
+      } catch (e) {
+        driveError = 'ما تمتش الاستعادة: ' + (e.message || e);
+        refreshSettings();
+      }
+    }));
+    const cancelBtn = h('button', { class: 'drive-mini', type: 'button' }, 'إلغاء');
+    cancelBtn.addEventListener('click', () => { driveCandidate = null; refreshSettings(); });
+    kids.push(h('div', { class: 'drive-candidate' },
+      h('b', {}, 'معاينة الاستعادة'),
+      h('small', { dir: 'ltr' }, driveCandidate.name),
+      h('span', {}, `${p.projects} مشروع · ${p.transactions} حركة · ${p.parties} طرف · ${p.attachments} صورة/مرفق · ${p.statements} كشف مقفول`),
+      p.exportedAt && h('span', {}, 'تاريخ النسخة: ' + fmtAt(p.exportedAt)),
+      h('span', {}, 'قبل الاستبدال هتترفع نسخة أمان من بياناتك الحالية على Drive؛ لو فشلت تتوقف الاستعادة.'),
+      h('div', { class: 'drive-actions' }, confirmBtn, cancelBtn)));
+  }
+  return h('div', { class: 'card drive-panel' }, ...kids.filter(Boolean));
+}
+
 route(/^\/settings$/, async () => {
   const last = (await repo.get('meta', 'lastBackupAt'))?.value;
   const exp = h('button', { class: 'btn pri' }, 'حفظ نسخة احتياطية (ملف)');
   exp.addEventListener('click', () => guard(exp, async () => {
-    const snap = await repo.exportAll();
-    snap.data.attachments = await Promise.all(snap.data.attachments.map(async ({ blob, ...r }) => ({ ...r, dataUrl: blob ? await blobToDataUrl(blob) : null })));
+    const snap = await snapshotForBackup();
     const url = URL.createObjectURL(new Blob([JSON.stringify(snap)], { type: 'application/json' }));
     const a = h('a', { href: url, download: `نسخة-التشطيب-${today()}.json` }); document.body.append(a); a.click(); a.remove();
     await repo.a.put('meta', { id: 'lastBackupAt', value: new Date().toISOString() });
     toast('تم إنشاء ملف النسخة. احفظه في «الملفات» أو أرسله لنفسك.');
   }));
-  const fin = h('input', { type: 'file', accept: 'application/json' });
+  // اختيار ملف الاستعادة بمفتاح عربي أنيق بدل زر المتصفح الإنجليزي،
+  // واسم الملف المختار يظهر على المفتاح نفسه قبل الاستعادة.
+  const fin = h('input', { type: 'file', accept: 'application/json', id: 'restore-file', class: 'hidden-file' });
+  const finLabel = h('label', { class: 'btn file-pick', for: 'restore-file' }, '📁 اختيار ملف النسخة الاحتياطية');
+  fin.addEventListener('change', () => {
+    finLabel.textContent = fin.files[0] ? `📁 ${fin.files[0].name}` : '📁 اختيار ملف النسخة الاحتياطية';
+  });
   const imp = h('button', { class: 'btn bad' }, 'استعادة من ملف نسخة احتياطية');
   imp.addEventListener('click', () => guard(imp, async () => {
     if (!fin.files[0]) throw new Error('اختر ملف النسخة أولاً');
     const snap = JSON.parse(await fin.files[0].text());
     if (!confirm('ستُستبدل البيانات الحالية بمحتوى الملف. سيتم حفظ نسخة من الوضع الحالي قبل ذلك. متابعة؟')) return;
-    snap.data.attachments = await Promise.all((snap.data.attachments || []).map(async ({ dataUrl, ...r }) => ({ ...r, blob: dataUrl ? await (await fetch(dataUrl)).blob() : null })));
-    await repo.restore(snap, true);
+    await restoreSnapshot(snap);
     toast('تمت الاستعادة'); location.hash = '#/';
   }));
   // بند المساعدة والدعم في الإعدادات يفتح نفس شيت زر «؟» في الترويسة.
@@ -1102,12 +1369,15 @@ route(/^\/settings$/, async () => {
     view: h('div', {},
       h('div', { class: 'card' }, h('div', { class: 'row' }, h('span', { class: 'k' }, 'آخر نسخة احتياطية'), h('span', {}, last ? new Date(last).toLocaleString('ar-EG-u-nu-latn') : 'لا توجد'))),
       helpBtn,
+      h('h2', {}, 'النسخ الاحتياطي على Google Drive'),
+      drivePanel(),
+      h('h2', {}, 'نسخة JSON يدوية (خطة بديلة)'),
       exp,
       h('h2', {}, 'الصوت والاهتزاز'),
       h('div', { class: 'card' },
         h('label', { class: 'check' }, (() => { const c = h('input', { type: 'checkbox' }); c.checked = prefs.sound(); c.addEventListener('change', () => { ls.set('sound', c.checked ? '1' : '0'); drawSound(); }); return c; })(), ' أصوات الخطوات'),
         h('label', { class: 'check' }, (() => { const c = h('input', { type: 'checkbox' }); c.checked = prefs.vib(); c.addEventListener('change', () => { ls.set('vib', c.checked ? '1' : '0'); feedback('tap'); }); return c; })(), ' اهتزاز عند الضغط')),
-      h('h2', {}, 'الاستعادة'), fin, imp),
+      h('h2', {}, 'الاستعادة'), finLabel, fin, imp),
   };
 });
 
@@ -1117,6 +1387,11 @@ route(/^\/settings$/, async () => {
     const adapter = await new IdbAdapter().open();
     repo = new Repo(adapter);
     await repo.init();
+    // أي تغيير حقيقي في البيانات يجدول نسخة Drive (بعد 15 ثانية، وبصمة تمنع التكرار).
+    for (const m of ['put', 'deleteEmptyItem', 'approveStatement', 'restore']) {
+      const orig = repo[m].bind(repo);
+      repo[m] = async (...a) => { const r = await orig(...a); driveSchedule(); return r; };
+    }
     if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
     if ('serviceWorker' in navigator) {
       let reloaded = false;
@@ -1124,6 +1399,7 @@ route(/^\/settings$/, async () => {
       navigator.serviceWorker.register('sw.js').then((reg) => reg.update()).catch(() => {});
     }
     await render();
+    driveDailyCheck().catch(() => {});
   } catch (e) {
     main.replaceChildren(h('div', { class: 'banner' }, 'تعذر فتح قاعدة البيانات: ' + (e.message || e)));
   }

@@ -1,10 +1,10 @@
 // عامل الخدمة: الشبكة أولًا لملفات التطبيق حتى يصل التحديث عند القفل والفتح،
 // والكاش احتياطي للعمل بدون إنترنت. البيانات نفسها في IndexedDB وليست هنا.
-const CACHE = 'finishing-shell-iphone-v18';
+const CACHE = 'finishing-shell-iphone-v20';
 const FILES = [
   './', './index.html', './styles.css', './manifest.webmanifest',
-  './src/ui/app.js', './src/ui/txform.js', './src/ui/statement.js', './src/ui/report.js', './src/ui/help.js',
-  './src/core/money.js', './src/core/schema.js', './src/core/calc.js',
+  './src/ui/app.js', './src/drive.js', './src/ui/txform.js', './src/ui/statement.js', './src/ui/report.js', './src/ui/help.js',
+  './src/core/money.js', './src/core/schema.js', './src/core/calc.js', './src/core/units.js',
   './src/db/repo.js', './src/db/idb-adapter.js',
   './icons/icon-512.png?v=11', './icons/icon-192.png?v=11', './icons/icon-180.png?v=11', './icons/favicon-32.png?v=11',
   './fonts/cairo-arabic-400-normal.woff2', './fonts/cairo-arabic-600-normal.woff2',
@@ -20,6 +20,9 @@ self.addEventListener('activate', (e) => {
 });
 self.addEventListener('fetch', (e) => {
   if (e.request.method !== 'GET') return;
+  // طلبات خارجية (Google Drive وتسجيل الدخول) لا تُعترض ولا تُكاش أبدًا:
+  // الكاش لقشرة التطبيق فقط، وردود Drive تحمل بيانات النسخ.
+  if (new URL(e.request.url).origin !== self.location.origin) return;
   // الشبكة أولًا: أي نسخة جديدة على الرابط تصل فورًا، والكاش للأوفلاين فقط.
   e.respondWith(
     fetch(e.request).then((res) => {
