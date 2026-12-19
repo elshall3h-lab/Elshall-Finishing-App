@@ -1128,12 +1128,18 @@ function driveRequestToken(interactive) {
   if (driveToken && Date.now() < driveTokenExp - 30000) return Promise.resolve(driveToken);
   if (!Drive.validClientId(cfg.clientId)) return Promise.reject(Error('إعداد Google غير جاهز'));
   return loadGis().then(() => new Promise((ok, no) => {
+    let settled = false;
+    const done = (fn, v) => { if (!settled) { settled = true; clearTimeout(timer); fn(v); } };
+    // مهلة حتى لا يعلّق النسخ التلقائي صامتًا لو نافذة Google ما ردّتش.
+    const timer = setTimeout(() => done(no, Error(interactive
+      ? 'لم يكتمل تسجيل دخول Google؛ حاول تاني'
+      : 'جلسة Google غير متاحة تلقائيًا؛ افتح الإعدادات وسجّل الدخول')), interactive ? 120000 : 20000);
     const client = google.accounts.oauth2.initTokenClient({ client_id: cfg.clientId, scope: Drive.SCOPE,
       callback: (r) => {
-        if (r?.access_token) { driveToken = r.access_token; driveTokenExp = Date.now() + ((r.expires_in || 3600) * 1000); ok(driveToken); }
-        else no(Error('لم يكتمل تسجيل دخول Google'));
+        if (r?.access_token) { driveToken = r.access_token; driveTokenExp = Date.now() + ((r.expires_in || 3600) * 1000); done(ok, driveToken); }
+        else done(no, Error('لم يكتمل تسجيل دخول Google'));
       },
-      error_callback: () => no(Error(interactive ? 'لم يكتمل تسجيل دخول Google أو أُلغي'
+      error_callback: () => done(no, Error(interactive ? 'لم يكتمل تسجيل دخول Google أو أُلغي'
         : 'جلسة Google غير متاحة تلقائيًا؛ افتح الإعدادات وسجّل الدخول')) });
     client.requestAccessToken({ prompt: interactive ? '' : 'none' });
   }));
@@ -1259,10 +1265,12 @@ function drivePanel() {
     h('div', { class: 'drive-status' + (driveError ? ' bad' : '') }, status),
     h('div', { class: 'drive-actions' },
       key('تسجيل دخول Google', async () => {
-        const c = driveCfg(); c.enabled = true; driveSaveCfg(c);
-        await driveRequestToken(true);
-        await driveEnsureFolder(true);
-        await driveBackupNow({ manual: true, interactive: true });
+        try {
+          const c = driveCfg(); c.enabled = true; driveSaveCfg(c);
+          await driveRequestToken(true);
+          await driveEnsureFolder(true);
+          await driveBackupNow({ manual: true, interactive: true });
+        } catch (e) { driveError = e.message || String(e); refreshSettings(); }
       }, 'gold'),
       key('انسخ الآن', async () => {
         try { await driveBackupNow({ manual: true, interactive: true, force: true }); }
