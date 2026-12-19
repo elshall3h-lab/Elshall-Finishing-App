@@ -65,6 +65,29 @@ async function guard(btn, fn) {
   btn.disabled = true;
   try { await fn(); } catch (e) { toast(e.message || 'حدث خطأ'); } finally { btn.disabled = false; }
 }
+// مفاتيح المشاركة والطباعة بأيقوناتنا الثلاثية الأصلية (نفس أيقونات البرتقالي
+// المتمركزة في دائرتها)، في كل المواضع: الكشف النهائي وبروفته والتقرير
+// الداخلي وعرض PDF المرفق. مفتاح صغير أنيق: الأيقونة متمركزة بالضبط فوق
+// التسمية، وهدف اللمس أكبر من 44، والوظائف كما هي بلا أي تغيير.
+const SHARE_ICONS = {
+  print: 'icons/3d-printer.png',
+  pdf: 'icons/3d-pdf.png',
+  share: 'icons/3d-share.png',
+  whatsapp: 'icons/3d-whatsapp.png',
+};
+function shareKey(kind, label, sub, aria, cls = '') {
+  return h('button', { class: 'share-key' + (cls ? ' ' + cls : ''), type: 'button', 'aria-label': aria },
+    h('img', {
+      class: 'share-key-icon', src: SHARE_ICONS[kind], alt: '', 'aria-hidden': 'true',
+      width: '40', height: '40', draggable: 'false',
+    }),
+    h('span', { class: 'share-key-label' }, label),
+    sub ? h('span', { class: 'share-key-sub' }, sub) : null);
+}
+const pdfMiniIcon = () => h('img', {
+  class: 'mini-3d-icon', src: SHARE_ICONS.pdf, alt: '', 'aria-hidden': 'true',
+  width: '24', height: '24', draggable: 'false',
+});
 // بروفة الكشف كما سيظهر للعميل بالضبط: كل بند بتفاصيله (بيان وكمية
 // بوحدتها متر/قطعة/عدد/مقطوعية وسعر
 // وإجمالي) ومجموع كل بند، ثم الإجمالي النهائي والمحصَّل وصافي المستحق.
@@ -114,8 +137,10 @@ async function render() {
       $('back').textContent = '› رجوع';
       $('back').classList.toggle('hide', path === '/');
       $('home').classList.toggle('hide', path === '/');
+      $('bar').classList.toggle('is-home', path === '/');
       const out = await fn(m, query);
       $('title').textContent = out.title;
+      $('title').classList.toggle('long', out.title.length > 20);
       out.view.classList.add('view'); main.replaceChildren(out.view);
       window.scrollTo(0, 0);
       return;
@@ -130,7 +155,9 @@ $('back').addEventListener('click', () => {
 // زرار الرئيسية مستقل عن الرجوع: يرجّع للرئيسية من أي شاشة مهما كان العمق.
 $('home').addEventListener('click', () => { location.hash = '#/'; });
 const soundBtn = $('sound');
-const drawSound = () => { soundBtn.textContent = prefs.sound() ? '🔊' : '🔇'; soundBtn.setAttribute('aria-label', prefs.sound() ? 'كتم الصوت' : 'تشغيل الصوت'); };
+const SOUND_ON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5v5h3.5L13 19V5L7.5 9.5H4z"/><path d="M16 9.2a4 4 0 0 1 0 5.6M18.4 6.8a7.4 7.4 0 0 1 0 10.4"/></svg>';
+const SOUND_OFF = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5v5h3.5L13 19V5L7.5 9.5H4z"/><path d="m16.5 9.5 5 5m0-5-5 5"/></svg>';
+const drawSound = () => { soundBtn.innerHTML = prefs.sound() ? SOUND_ON : SOUND_OFF; soundBtn.setAttribute('aria-label', prefs.sound() ? 'كتم الصوت' : 'تشغيل الصوت'); };
 soundBtn.addEventListener('click', () => { ls.set('sound', prefs.sound() ? '0' : '1'); drawSound(); feedback('tap'); });
 drawSound();
 
@@ -272,16 +299,16 @@ route(/^\/reports$/, async () => {
       toast('نزّل ملف PDF التقرير الداخلي');
     }
   };
-  const printRepBtn = h('button', { class: 'btn' }, '🖨️ طباعة التقرير الداخلي');
+  const printRepBtn = shareKey('print', 'طباعة التقرير', 'داخلي — PDF', 'طباعة التقرير الداخلي');
   printRepBtn.addEventListener('click', () => guard(printRepBtn, async () => {
     const blob = await reportPdfBlob(internalReport());
     const url = URL.createObjectURL(blob);
     const w = window.open(url, '_blank');
     if (!w) { const a = h('a', { href: url, download: 'تقرير-داخلي-البنود-والتكاليف.pdf' }); document.body.append(a); a.click(); a.remove(); }
   }));
-  const shareRepBtn = h('button', { class: 'btn pri' }, 'مشاركة PDF داخلي');
+  const shareRepBtn = shareKey('share', 'مشاركة', 'PDF داخلي', 'مشاركة PDF التقرير الداخلي', 'main');
   shareRepBtn.addEventListener('click', () => guard(shareRepBtn, shareReport));
-  v.prepend(h('div', { class: 'actions2' }, printRepBtn, shareRepBtn));
+  v.prepend(h('div', { class: 'share-keys share-keys2' }, printRepBtn, shareRepBtn));
   return { title: 'التقارير الداخلية', view: v };
 });
 route(/^\/statements$/, async () => {
@@ -579,7 +606,8 @@ route(/^\/tx\/(.+)$/, async (m, q) => {
       for (const attId of keepAttIds) {
         const att = allAtts.find((a) => a.id === attId);
         const isPdf = (att?.mime || '').includes('pdf') || /\.pdf$/i.test(att?.name || '');
-        const viewBtn = h('button', { class: 'mini', type: 'button' }, isPdf ? '📄 عرض PDF' : '🖼️ عرض الصورة');
+        const viewBtn = h('button', { class: 'mini', type: 'button' },
+          ...(isPdf ? [pdfMiniIcon(), 'عرض PDF'] : ['🖼️ عرض الصورة']));
         viewBtn.addEventListener('click', () => guard(viewBtn, async () => {
           const rec = att?.blob ? att : await repo.get('attachments', attId);
           if (!rec?.blob) throw new Error('المرفق غير موجود');
@@ -592,7 +620,8 @@ route(/^\/tx\/(.+)$/, async (m, q) => {
       }
       newFiles.forEach((file, i) => {
         const isPdf = file.type.includes('pdf') || /\.pdf$/i.test(file.name);
-        const viewBtn = h('button', { class: 'mini', type: 'button' }, isPdf ? '📄 معاينة PDF' : '🖼️ معاينة');
+        const viewBtn = h('button', { class: 'mini', type: 'button' },
+          ...(isPdf ? [pdfMiniIcon(), 'معاينة PDF'] : ['🖼️ معاينة']));
         viewBtn.addEventListener('click', () => openBlob(file));
         const rmBtn = h('button', { class: 'mini bad', type: 'button' }, 'إزالة');
         rmBtn.addEventListener('click', () => { newFiles.splice(i, 1); drawAttList(); });
@@ -772,24 +801,15 @@ route(/^\/statement-preview\/(.+)$/, async (m) => {
   };
   pctIn.addEventListener('input', drawPaper);
   const fileName = () => `${closed ? 'الكشف-النهائي' : 'بروفـة-الكشف'}-${p.name}.pdf`;
-  // مفاتيح ذكية صغيرة أنيقة بهوية ذهبي/أسود، بلا أزرار ضخمة ملونة.
-  const keyIcon = (paths) => {
-    const s = h('span', { class: 'preview-key-icon', 'aria-hidden': 'true' });
-    s.innerHTML = `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${paths}</svg>`;
-    return s;
-  };
-  const smartKey = (cls, icon, label, aria) => h('button', { class: 'preview-key ' + cls, type: 'button', 'aria-label': aria },
-    keyIcon(icon),
-    h('span', { class: 'preview-key-label' }, label),
-    h('span', { class: 'preview-key-sub' }, 'PDF'));
-  const downloadBtn = smartKey('', '<path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M4 21h16"/>', 'تنزيل', 'تنزيل PDF البروفة');
+  // مفاتيح ذكية صغيرة أنيقة بأيقوناتنا الثلاثية الأصلية، بلا أزرار ضخمة ملونة.
+  const downloadBtn = shareKey('pdf', 'تنزيل', 'PDF', 'تنزيل PDF البروفة');
   downloadBtn.addEventListener('click', () => guard(downloadBtn, async () => {
     await downloadStatementPdf(previewStatement(), fileName());
     toast('نزّل ملف PDF البروفة');
   }));
-  const shareBtn = smartKey('main', '<path d="M12 15V4"/><path d="m7 8 5-5 5 5"/><path d="M5 13v7h14v-7"/>', 'مشاركة', 'مشاركة PDF البروفة');
+  const shareBtn = shareKey('share', 'مشاركة', 'PDF', 'مشاركة PDF البروفة', 'main');
   shareBtn.addEventListener('click', () => guard(shareBtn, () => shareStatementPdf(previewStatement(), fileName(), false)));
-  const waBtn = smartKey('wa-key', '<path d="M21 12a9 9 0 0 1-13.2 8L3 21l1.1-4.6A9 9 0 1 1 21 12Z"/><path d="M9 9.5c.5 2.5 3 5 5.5 5.5l1.5-1.5 2.5 1c-.3 1.5-1.5 2.5-3 2.3C10.5 16.3 7.7 13.5 7.2 8.5 7 7 8 5.8 9.5 5.5l1 2.5L9 9.5Z"/>', 'واتساب', 'مشاركة PDF البروفة واتساب');
+  const waBtn = shareKey('whatsapp', 'واتساب', 'PDF', 'مشاركة PDF البروفة واتساب', 'wa-key');
   waBtn.addEventListener('click', () => guard(waBtn, () => shareStatementPdf(previewStatement(), fileName(), true)));
   const tools = h('section', { class: 'preview-tools', 'aria-label': 'أدوات بروفة الكشف' },
     h('div', { class: 'preview-tools-head' },
@@ -798,7 +818,7 @@ route(/^\/statement-preview\/(.+)$/, async (m) => {
     ...(closed ? [] : [h('div', { class: 'preview-pct' },
       h('label', { class: 'preview-pct-label' }, 'نسبة إشراف المكتب %'),
       h('div', { class: 'preview-pct-box' }, pctIn, h('span', { class: 'preview-pct-sign' }, '%')))]),
-    h('div', { class: 'preview-keys' }, downloadBtn, shareBtn, waBtn));
+    h('div', { class: 'share-keys preview-keys' }, downloadBtn, shareBtn, waBtn));
   const v = h('div', { class: 'preview-screen' },
     tools,
     paperBox,
@@ -884,7 +904,7 @@ route(/^\/final\/(.+)$/, async (m) => {
       }
     }
   };
-  const printBtn = h('button', { class: 'btn' }, '🖨️ طباعة الكشف النهائي');
+  const printBtn = shareKey('print', 'طباعة', 'PDF', 'طباعة الكشف النهائي');
   printBtn.addEventListener('click', () => guard(printBtn, async () => {
     const st = clientStatement();
     const blob = await statementPdfBlob(st);
@@ -892,11 +912,11 @@ route(/^\/final\/(.+)$/, async (m) => {
     const w = window.open(url, '_blank');
     if (!w) { const a = h('a', { href: url, download: `الكشف-النهائي-${p.name}.pdf` }); document.body.append(a); a.click(); a.remove(); }
   }));
-  const shareBtn = h('button', { class: 'btn pri' }, 'مشاركة PDF');
+  const shareBtn = shareKey('share', 'مشاركة', 'PDF', 'مشاركة PDF الكشف النهائي', 'main');
   shareBtn.addEventListener('click', () => guard(shareBtn, () => sharePdf(false)));
-  const waBtn = h('button', { class: 'btn wa' }, 'واتساب');
+  const waBtn = shareKey('whatsapp', 'واتساب', 'PDF', 'مشاركة PDF الكشف النهائي واتساب', 'wa-key');
   waBtn.addEventListener('click', () => guard(waBtn, () => sharePdf(true)));
-  v.append(h('div', { class: 'actions' }, printBtn, shareBtn, waBtn), previewBox);
+  v.append(h('div', { class: 'share-keys' }, printBtn, shareBtn, waBtn), previewBox);
   drawPreview();
   if (closed) {
     const sm = closed.summary;

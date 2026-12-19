@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#101114">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
 <meta name="apple-mobile-web-app-title" content="مشروعات التشطيب">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icons/icon-180.png?v=11">
@@ -14,7 +14,7 @@
 <title>مشروعات التشطيب</title>
 </head>
 <body>
-<header id="bar"><button id="back" aria-label="رجوع">› رجوع</button><h1 id="title">الرئيسية</h1><button id="home" aria-label="الرئيسية" title="الرئيسية">⌂</button><button id="help" aria-label="المساعدة والدعم" title="المساعدة والدعم">؟</button><button id="sound" aria-label="كتم الصوت">🔊</button></header>
+<header id="bar" class="is-home"><div class="bar-start"><img id="bar-logo" class="bar-logo" src="icons/icon-192.png" alt="شعار مكتب الشال"><button id="back" aria-label="رجوع">› رجوع</button><button id="home" aria-label="الرئيسية" title="الرئيسية"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11.5 12 4l8 7.5M6.5 9.5V20h11V9.5M10 20v-5h4v5"/></svg></button></div><h1 id="title">الرئيسية</h1><div class="bar-end"><button id="help" aria-label="المساعدة والدعم" title="المساعدة والدعم">؟</button><button id="sound" aria-label="كتم الصوت"></button></div></header>
 <main id="main"></main>
 <div id="toast" role="status"></div>
 <script type="module" src="src/ui/app.js"></script>
