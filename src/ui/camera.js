@@ -60,6 +60,60 @@ export function sharpnessVerdict(score) {
 
 const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
 
+// مثبت تحديد الورقة: الكاشف الخام على المعاينة الحية يقفز بين أشكال
+// مختلفة في نفس الوقت (شكوى محمد 20 ديسمبر 2026: «تحديدات مختلفة في
+// وقت واحد»). القاعدة: لا يظهر أي شكل إلا بعد 3 تحديدات متتالية متفقة
+// على نفس الورقة، والقفزة البعيدة تُرفض ولا تحرك المعروض، وبعد الثبات
+// الحركة تنعيم تدريجي (EMA) لا قفز. غياب التحديد 3 مرات يرجع للإطار
+// الثابت بدل أشكال متحركة.
+export function createCornerStabilizer({
+  requiredStreak = 3, maxJumpRatio = 0.12, alpha = 0.35, maxMisses = 3,
+} = {}) {
+  let candidate = null;   // آخر تحديد خام مقبول كمرشح
+  let streak = 0;         // تحديدات متتالية متفقة مع المرشح
+  let displayed = null;   // الشكل الثابت المعروض فعلًا
+  let misses = 0;
+  const clone = (c) => Object.fromEntries(CORNER_KEYS.map((k) => [k, { ...c[k] }]));
+  const meanShift = (a, b, diagonal) =>
+    CORNER_KEYS.reduce((sum, k) => sum + dist(a[k], b[k]), 0) / CORNER_KEYS.length / diagonal;
+  return {
+    push(found, width, height) {
+      const diagonal = Math.hypot(width, height) || 1;
+      if (!found) {
+        misses++;
+        streak = 0; candidate = null;
+        if (misses >= maxMisses) displayed = null;
+        return { stable: !!displayed, corners: displayed && clone(displayed), streak, misses };
+      }
+      misses = 0;
+      if (candidate && meanShift(found, candidate, diagonal) <= maxJumpRatio) {
+        streak++;
+        // المرشح نفسه يتنعم حتى لا تتراكم قفزات صغيرة
+        for (const k of CORNER_KEYS) {
+          candidate[k].x += (found[k].x - candidate[k].x) * 0.5;
+          candidate[k].y += (found[k].y - candidate[k].y) * 0.5;
+        }
+      } else {
+        // قفزة بعيدة = تحديد مختلف: يبدأ عدّاد جديد ولا يمس المعروض
+        candidate = clone(found);
+        streak = 1;
+        return { stable: !!displayed, corners: displayed && clone(displayed), streak, misses, rejected: !!displayed };
+      }
+      if (streak >= requiredStreak) {
+        if (!displayed) displayed = clone(candidate);
+        else {
+          for (const k of CORNER_KEYS) {
+            displayed[k].x += (candidate[k].x - displayed[k].x) * alpha;
+            displayed[k].y += (candidate[k].y - displayed[k].y) * alpha;
+          }
+        }
+      }
+      return { stable: !!displayed, corners: displayed && clone(displayed), streak, misses };
+    },
+    reset() { candidate = null; displayed = null; streak = 0; misses = 0; },
+  };
+}
+
 export function outputSize(corners, maxDimension = 1800) {
   const width = Math.max(1, Math.round((dist(corners.topLeft, corners.topRight) +
     dist(corners.bottomLeft, corners.bottomRight)) / 2));
@@ -260,7 +314,7 @@ export async function openDocumentCamera({
     try {
       const result = await mod.scanDocument(source, {
         mode: 'detect', detector: 'classical',
-        maxProcessingDimension: 1200, minDetectionConfidence: 0.5,
+        maxProcessingDimension: 900, minDetectionConfidence: 0.6,
       });
       if (result?.success && result.corners) return normalizeCorners(result.corners, width, height);
     } catch { /* نكمل يدويًا */ }
@@ -297,22 +351,47 @@ export async function openDocumentCamera({
       });
       video.srcObject = stream;
       await video.play();
-      updateStatus('حط الفاتورة جوه الإطار');
+      updateStatus('بنحدد الورقة… ثبّت إيدك');
+      // شكل واحد ثابت يُحدَّث في مكانه — لا حذف وإعادة إنشاء كل مرة
+      // (كان يرفّ ويعرض أشكالًا متحركة)، ولا شكل قبل ثبات التحديد:
+      // قبل الثبات إطار إرشادي ثابت فقط.
+      let quadEl = null;
       const drawQuad = () => {
-        frame.querySelector('.cam-quad')?.remove();
-        if (video.videoWidth) {
-          frame.style.setProperty('--cam-ratio', String(video.videoWidth / video.videoHeight));
-          frame.style.aspectRatio = `${video.videoWidth} / ${video.videoHeight}`;
-          frame.append(quadSvg(liveCorners || defaultCorners(video.videoWidth, video.videoHeight, 0.06),
-            video.videoWidth, video.videoHeight));
-        }
+        if (!video.videoWidth) return;
+        frame.style.setProperty('--cam-ratio', String(video.videoWidth / video.videoHeight));
+        frame.style.aspectRatio = `${video.videoWidth} / ${video.videoHeight}`;
+        const points = liveCorners || defaultCorners(video.videoWidth, video.videoHeight, 0.06);
+        if (!quadEl) { quadEl = quadSvg(points, video.videoWidth, video.videoHeight); frame.append(quadEl); }
+        quadEl.setAttribute('viewBox', `0 0 ${video.videoWidth} ${video.videoHeight}`);
+        quadEl.querySelector('polygon').setAttribute('points',
+          CORNER_KEYS.map((k) => `${points[k].x},${points[k].y}`).join(' '));
+        quadEl.classList.toggle('stable', !!liveCorners);
       };
       drawQuad();
+      const stabilizer = createCornerStabilizer();
+      let detecting = false; // كشف واحد في المرة — لا تحديثات متزامنة متنافسة
+      const probe = document.createElement('canvas');
       detectTimer = setInterval(async () => {
-        if (!video.videoWidth || closed) return;
-        const found = await detectOn(video, video.videoWidth, video.videoHeight);
-        if (found) { liveCorners = found; drawQuad(); }
-      }, 800);
+        if (!video.videoWidth || closed || detecting) return;
+        detecting = true;
+        try {
+          // الكشف على نسخة مصغرة: أسرع وأقل اهتزازًا من الإطار الكامل
+          const scale = Math.min(1, 720 / Math.max(video.videoWidth, video.videoHeight));
+          probe.width = Math.round(video.videoWidth * scale);
+          probe.height = Math.round(video.videoHeight * scale);
+          probe.getContext('2d').drawImage(video, 0, 0, probe.width, probe.height);
+          const foundSmall = await detectOn(probe, probe.width, probe.height);
+          const found = foundSmall && Object.fromEntries(CORNER_KEYS.map((k) => [k, {
+            x: foundSmall[k].x / scale, y: foundSmall[k].y / scale,
+          }]));
+          const result = stabilizer.push(found, video.videoWidth, video.videoHeight);
+          const wasStable = !!liveCorners;
+          liveCorners = result.corners;
+          drawQuad();
+          if (result.stable && !wasStable) updateStatus('اتحددت الورقة — التقط الفاتورة');
+          else if (!result.stable && wasStable) updateStatus('بنحدد الورقة… ثبّت إيدك');
+        } finally { detecting = false; }
+      }, 500);
     } catch {
       status.textContent = 'الكاميرا الحية غير متاحة هنا — ارفع صورة أو استخدم كاميرا النظام';
       frame.replaceChildren(el('div', 'cam-empty', '📷'));
@@ -355,7 +434,9 @@ export async function openDocumentCamera({
     const handles = {};
     const redraw = () => {
       frame.querySelector('.cam-quad')?.remove();
-      frame.append(quadSvg(corners, canvas.width, canvas.height));
+      const quad = quadSvg(corners, canvas.width, canvas.height);
+      quad.classList.add('stable');
+      frame.append(quad);
       for (const key of CORNER_KEYS) {
         const handle = handles[key];
         handle.style.left = `${(corners[key].x / canvas.width) * 100}%`;
