@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   blurScoreFromImageData, sharpnessVerdict, defaultCorners, normalizeCorners,
-  outputSize, computeHomography, applyHomography, createCornerStabilizer,
+  outputSize, computeHomography, applyHomography, createCornerStabilizer, isPlausibleQuad,
 } from '../src/ui/camera.js';
 
 function imageData(width, height, painter) {
@@ -63,44 +63,83 @@ const quad = (x, y, w = 600, h = 800) => ({
   bottomRight: { x: x + w, y: y + h }, bottomLeft: { x, y: y + h },
 });
 
-test('مثبت التحديد: لا شكل قبل 3 تحديدات متفقة', () => {
+test('مثبت التحديد: لا شكل قبل تجمع 4 تحديدات متفقة', () => {
   const s = createCornerStabilizer();
   assert.equal(s.push(quad(100, 100), 1000, 1400).stable, false);
   assert.equal(s.push(quad(105, 98), 1000, 1400).stable, false);
-  const third = s.push(quad(98, 103), 1000, 1400);
-  assert.equal(third.stable, true);
-  assert.ok(Math.abs(third.corners.topLeft.x - 100) < 6);
+  assert.equal(s.push(quad(98, 103), 1000, 1400).stable, false);
+  const fourth = s.push(quad(102, 101), 1000, 1400);
+  assert.equal(fourth.stable, true);
+  assert.ok(Math.abs(fourth.corners.topLeft.x - 100) < 6);
 });
 
 test('مثبت التحديد: تحديدات مختلفة متناوبة لا تعرض أي شكل', () => {
   const s = createCornerStabilizer();
   // شكوى محمد: أشكال مختلفة في وقت واحد — التناوب بين ورقتين بعيدتين
-  for (let i = 0; i < 8; i++) {
+  for (let i = 0; i < 14; i++) {
     const r = s.push(i % 2 ? quad(50, 50, 400, 500) : quad(300, 400, 500, 700), 1000, 1400);
     assert.equal(r.stable, false, `الدورة ${i}`);
     assert.equal(r.corners, null);
   }
 });
 
-test('مثبت التحديد: قفزة بعيدة بعد الثبات لا تحرك المعروض', () => {
+test('مثبت التحديد: بعد القفل الشكل مجمّد حرفيًا رغم اهتزاز الكاشف', () => {
+  // عيب v26: اهتزاز ±60px عدّى سماحية 12% فتذبذب المعروض ~10px شاشة
   const s = createCornerStabilizer();
-  s.push(quad(100, 100), 1000, 1400); s.push(quad(102, 100), 1000, 1400);
-  const stable = s.push(quad(100, 102), 1000, 1400);
-  const jumped = s.push(quad(400, 500, 400, 600), 1000, 1400);
-  assert.equal(jumped.rejected, true);
-  assert.deepEqual(jumped.corners, stable.corners);
-  // اهتزاز صغير يتنعم ولا يقفز بالكامل
-  const nudged = s.push(quad(130, 100), 1000, 1400);
-  assert.ok(nudged.corners.topLeft.x < 125);
+  let locked;
+  for (let i = 0; i < 4; i++) locked = s.push(quad(400, 200, 1100, 950), 1920, 1440);
+  assert.equal(locked.stable, true);
+  for (let i = 0; i < 12; i++) {
+    const r = s.push(quad(400 + (i % 2 ? 60 : -60), 200 + (i % 2 ? 40 : -40), 1100, 950), 1920, 1440);
+    assert.deepEqual(r.corners, locked.corners, `اهتزاز ${i} حرّك الشكل`);
+  }
 });
 
-test('مثبت التحديد: اختفاء التحديد 3 مرات يرجع للإطار الثابت', () => {
+test('مثبت التحديد: شكل منافس مستمر لا يسحب المعروض إلا بنقلة كاملة', () => {
   const s = createCornerStabilizer();
-  s.push(quad(100, 100), 1000, 1400); s.push(quad(100, 100), 1000, 1400);
-  assert.equal(s.push(quad(100, 100), 1000, 1400).stable, true);
-  assert.equal(s.push(null, 1000, 1400).stable, true);
-  assert.equal(s.push(null, 1000, 1400).stable, true);
+  let locked;
+  for (let i = 0; i < 4; i++) locked = s.push(quad(100, 100), 1000, 1400);
+  // 4 تحديدات منافسة: المعروض ثابت حرفيًا (v26 كان بينزلق لها)
+  for (let i = 0; i < 4; i++) {
+    const r = s.push(quad(300, 500, 500, 700), 1000, 1400);
+    assert.equal(r.rejected, true);
+    assert.deepEqual(r.corners, locked.corners);
+  }
+  // الخامسة المتفقة = نقلة مقصودة: قفل جديد دفعة واحدة لا انزلاق
+  const moved = s.push(quad(302, 498, 500, 700), 1000, 1400);
+  assert.equal(moved.relocked, true);
+  assert.ok(Math.abs(moved.corners.topLeft.x - 300) < 6);
+});
+
+test('مثبت التحديد: تناوب منافس بعد القفل لا يحرك ولا يعيد القفل', () => {
+  const s = createCornerStabilizer();
+  let locked;
+  for (let i = 0; i < 4; i++) locked = s.push(quad(100, 100), 1000, 1400);
+  for (let i = 0; i < 12; i++) {
+    const r = s.push(i % 2 ? quad(300, 500, 500, 700) : quad(60, 60, 420, 560), 1000, 1400);
+    assert.deepEqual(r.corners, locked.corners, `تناوب ${i}`);
+  }
+});
+
+test('مثبت التحديد: غياب متقطع لا يرفّ، والغياب الطويل يفك القفل', () => {
+  const s = createCornerStabilizer();
+  let locked;
+  for (let i = 0; i < 4; i++) locked = s.push(quad(100, 100), 1000, 1400);
+  for (let i = 0; i < 7; i++) assert.deepEqual(s.push(null, 1000, 1400).corners, locked.corners);
   const gone = s.push(null, 1000, 1400);
   assert.equal(gone.stable, false);
   assert.equal(gone.corners, null);
+});
+
+test('مثبت التحديد: ثقة منخفضة وشكل غير معقول لا يدخلان النصاب', () => {
+  const s = createCornerStabilizer();
+  for (let i = 0; i < 6; i++) {
+    assert.equal(s.push(quad(100, 100), 1000, 1400, 0.5).stable, false);
+    assert.equal(s.push(quad(400, 600, 150, 150), 1000, 1400, 0.95).stable, false);
+  }
+  assert.equal(isPlausibleQuad(quad(100, 100), 1000, 1400), true);
+  assert.equal(isPlausibleQuad(quad(400, 600, 150, 150), 1000, 1400), false);
+  const concave = { topLeft: { x: 100, y: 100 }, topRight: { x: 900, y: 100 },
+    bottomRight: { x: 500, y: 500 }, bottomLeft: { x: 100, y: 1200 } };
+  assert.equal(isPlausibleQuad(concave, 1000, 1400), false);
 });

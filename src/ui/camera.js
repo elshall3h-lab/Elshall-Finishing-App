@@ -60,57 +60,113 @@ export function sharpnessVerdict(score) {
 
 const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
 
-// مثبت تحديد الورقة: الكاشف الخام على المعاينة الحية يقفز بين أشكال
-// مختلفة في نفس الوقت (شكوى محمد 20 ديسمبر 2026: «تحديدات مختلفة في
-// وقت واحد»). القاعدة: لا يظهر أي شكل إلا بعد 3 تحديدات متتالية متفقة
-// على نفس الورقة، والقفزة البعيدة تُرفض ولا تحرك المعروض، وبعد الثبات
-// الحركة تنعيم تدريجي (EMA) لا قفز. غياب التحديد 3 مرات يرجع للإطار
-// الثابت بدل أشكال متحركة.
+// شكل ورقة معقول هندسيًا؟ تحديدات منافسة كتير بتكون جدولًا داخليًا
+// صغيرًا أو شكلًا مقعرًا/مقلوبًا — دي تترفض قبل ما تدخل المثبت أصلًا.
+export function isPlausibleQuad(corners, width, height) {
+  if (!corners || !width || !height) return false;
+  const pts = CORNER_KEYS.map((k) => corners[k]);
+  if (pts.some((p) => !p || !Number.isFinite(p.x) || !Number.isFinite(p.y))) return false;
+  let area2 = 0;
+  for (let i = 0; i < 4; i++) {
+    const a = pts[i], b = pts[(i + 1) % 4];
+    area2 += a.x * b.y - b.x * a.y;
+  }
+  const areaRatio = Math.abs(area2) / 2 / (width * height);
+  if (areaRatio < 0.10 || areaRatio > 0.98) return false;
+  // محدّب: إشارة كل انعطاف واحدة، بلا تقاطع ولا زاوية مقلوبة
+  let sign = 0;
+  for (let i = 0; i < 4; i++) {
+    const a = pts[i], b = pts[(i + 1) % 4], c = pts[(i + 2) % 4];
+    const cross = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x);
+    if (Math.abs(cross) < 1e-6) return false;
+    const s = Math.sign(cross);
+    if (sign && s !== sign) return false;
+    sign = s;
+  }
+  const avgW = (dist(pts[0], pts[1]) + dist(pts[3], pts[2])) / 2;
+  const avgH = (dist(pts[0], pts[3]) + dist(pts[1], pts[2])) / 2;
+  const ratio = avgW / Math.max(1, avgH);
+  return ratio >= 0.3 && ratio <= 3.2;
+}
+
+// مثبت تحديد الورقة — قفل مجمّد (إصلاح 21 ديسمبر 2026 بعد ما محمد جرّب
+// v26 ولسه التحديدات بتتحرك). عيب v26 المثبت بالأرقام: سماحية الاتفاق
+// كانت 12% من قطر الإطار (288px في فيديو 1920) فاهتزاز الكاشف الطبيعي
+// عدّى كأنه اتفاق، والشكل المعروض طارد كل تحديد بتنعيم EMA فتذبذب
+// ~10px على الشاشة كل نصف ثانية، وشكل منافس مستمر سحب المعروض له
+// تدريجيًا، و3 غيابات فكّت الثبات فرفّ الشكل.
+//
+// القاعدة الجديدة: لا شكل قبل ما 4 تحديدات من آخر 7 تتجمع حوالين نفس
+// الورقة في نطاق ضيق (3% من القطر) من آخر 5 — التناوب بين شكلين ما يكملش
+// النصاب أبدًا. القفل على وسيط التجمع (يقاوم القيم الشاذة) وبعد القفل
+// الشكل مجمّد حرفيًا: لا تنعيم ولا مطاردة، فاهتزاز الكاشف ما يبانش.
+// إعادة القفل على ورقة تانية محتاجة 5 تحديدات بعيدة متفقة على بعضها
+// (نقلة مقصودة)، والغياب 8 مرات يفك القفل للإطار الإرشادي الثابت.
 export function createCornerStabilizer({
-  requiredStreak = 3, maxJumpRatio = 0.12, alpha = 0.35, maxMisses = 3,
+  requiredCluster = 4, historySize = 5, clusterRatio = 0.03,
+  nearLockedRatio = 0.04, relockCluster = 5, maxMisses = 8,
+  minConfidence = 0.6,
 } = {}) {
-  let candidate = null;   // آخر تحديد خام مقبول كمرشح
-  let streak = 0;         // تحديدات متتالية متفقة مع المرشح
-  let displayed = null;   // الشكل الثابت المعروض فعلًا
+  let locked = null;      // الشكل المجمّد المعروض فعلًا
+  let history = [];       // آخر تحديدات أثناء البحث
+  let moveHistory = [];   // تحديدات بعيدة عن القفل (نقلة محتملة)
   let misses = 0;
   const clone = (c) => Object.fromEntries(CORNER_KEYS.map((k) => [k, { ...c[k] }]));
-  const meanShift = (a, b, diagonal) =>
-    CORNER_KEYS.reduce((sum, k) => sum + dist(a[k], b[k]), 0) / CORNER_KEYS.length / diagonal;
+  const maxShift = (a, b, diagonal) =>
+    Math.max(...CORNER_KEYS.map((k) => dist(a[k], b[k]))) / diagonal;
+  const medianOf = (list) => Object.fromEntries(CORNER_KEYS.map((k) => [k, {
+    x: [...list.map((c) => c[k].x)].sort((m, n) => m - n)[Math.floor(list.length / 2)],
+    y: [...list.map((c) => c[k].y)].sort((m, n) => m - n)[Math.floor(list.length / 2)],
+  }]));
+  // أكبر تجمع تحديدات متفقة على نفس الورقة داخل القائمة
+  const bestCluster = (list, diagonal) => {
+    let best = [];
+    for (const seed of list) {
+      const cluster = list.filter((c) => maxShift(c, seed, diagonal) <= clusterRatio);
+      if (cluster.length > best.length) best = cluster;
+    }
+    return best;
+  };
+  const out = (extra = {}) => ({
+    stable: !!locked, corners: locked && clone(locked),
+    streak: locked ? requiredCluster : history.length, misses, ...extra,
+  });
   return {
-    push(found, width, height) {
+    push(found, width, height, confidence = null) {
       const diagonal = Math.hypot(width, height) || 1;
-      if (!found) {
+      const usable = found && isPlausibleQuad(found, width, height) &&
+        (confidence == null || confidence >= minConfidence);
+      if (!usable) {
         misses++;
-        streak = 0; candidate = null;
-        if (misses >= maxMisses) displayed = null;
-        return { stable: !!displayed, corners: displayed && clone(displayed), streak, misses };
+        if (locked && misses >= maxMisses) { locked = null; moveHistory = []; }
+        if (!locked && misses >= 3) history = [];
+        return out();
       }
       misses = 0;
-      if (candidate && meanShift(found, candidate, diagonal) <= maxJumpRatio) {
-        streak++;
-        // المرشح نفسه يتنعم حتى لا تتراكم قفزات صغيرة
-        for (const k of CORNER_KEYS) {
-          candidate[k].x += (found[k].x - candidate[k].x) * 0.5;
-          candidate[k].y += (found[k].y - candidate[k].y) * 0.5;
+      if (locked) {
+        if (maxShift(found, locked, diagonal) <= nearLockedRatio) {
+          moveHistory = [];
+          return out(); // مجمّد: نفس القيم حرفيًا مهما اهتز الكاشف
         }
-      } else {
-        // قفزة بعيدة = تحديد مختلف: يبدأ عدّاد جديد ولا يمس المعروض
-        candidate = clone(found);
-        streak = 1;
-        return { stable: !!displayed, corners: displayed && clone(displayed), streak, misses, rejected: !!displayed };
-      }
-      if (streak >= requiredStreak) {
-        if (!displayed) displayed = clone(candidate);
-        else {
-          for (const k of CORNER_KEYS) {
-            displayed[k].x += (candidate[k].x - displayed[k].x) * alpha;
-            displayed[k].y += (candidate[k].y - displayed[k].y) * alpha;
-          }
+        moveHistory = [...moveHistory, clone(found)].slice(-6);
+        const cluster = bestCluster(moveHistory, diagonal);
+        if (cluster.length >= relockCluster) {
+          locked = medianOf(cluster);
+          moveHistory = [];
+          return out({ relocked: true });
         }
+        return out({ rejected: true });
       }
-      return { stable: !!displayed, corners: displayed && clone(displayed), streak, misses };
+      history = [...history, clone(found)].slice(-historySize);
+      const cluster = bestCluster(history, diagonal);
+      if (cluster.length >= requiredCluster) {
+        locked = medianOf(cluster);
+        history = [];
+        return out({ streak: cluster.length });
+      }
+      return out({ streak: cluster.length });
     },
-    reset() { candidate = null; displayed = null; streak = 0; misses = 0; },
+    reset() { locked = null; history = []; moveHistory = []; misses = 0; },
   };
 }
 
@@ -308,7 +364,7 @@ export async function openDocumentCamera({
     return svg;
   }
 
-  async function detectOn(source, width, height) {
+  async function detectRaw(source, width, height) {
     const mod = scanic || await scanicPromise;
     if (!mod) return null;
     try {
@@ -316,9 +372,16 @@ export async function openDocumentCamera({
         mode: 'detect', detector: 'classical',
         maxProcessingDimension: 900, minDetectionConfidence: 0.6,
       });
-      if (result?.success && result.corners) return normalizeCorners(result.corners, width, height);
+      if (result?.success && result.corners) {
+        const corners = normalizeCorners(result.corners, width, height);
+        if (!isPlausibleQuad(corners, width, height)) return null;
+        return { corners, confidence: result.confidence ?? null };
+      }
     } catch { /* نكمل يدويًا */ }
     return null;
+  }
+  async function detectOn(source, width, height) {
+    return (await detectRaw(source, width, height))?.corners || null;
   }
 
   async function showLive() {
@@ -342,8 +405,16 @@ export async function openDocumentCamera({
     });
     const uploadBtn = button('cam-btn', 'رفع صورة', () => uploadIn.click());
     const systemBtn = button('cam-btn', 'كاميرا النظام', () => { close(); onSystemCamera?.(); });
-    actions.append(captureBtn, uploadBtn, systemBtn);
     let liveCorners = null;
+    let liveStabilizer = null;
+    let liveDraw = null;
+    const resetBtn = button('cam-btn', 'إعادة التحديد', () => {
+      liveStabilizer?.reset();
+      liveCorners = null;
+      liveDraw?.();
+      updateStatus('بنحدد الورقة… ثبّت إيدك');
+    });
+    actions.append(captureBtn, uploadBtn, resetBtn, systemBtn);
     try {
       stream = await navigator.mediaDevices.getUserMedia({
         video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1440 } },
@@ -369,6 +440,8 @@ export async function openDocumentCamera({
       };
       drawQuad();
       const stabilizer = createCornerStabilizer();
+      liveStabilizer = stabilizer;
+      liveDraw = drawQuad;
       let detecting = false; // كشف واحد في المرة — لا تحديثات متزامنة متنافسة
       const probe = document.createElement('canvas');
       detectTimer = setInterval(async () => {
@@ -380,18 +453,19 @@ export async function openDocumentCamera({
           probe.width = Math.round(video.videoWidth * scale);
           probe.height = Math.round(video.videoHeight * scale);
           probe.getContext('2d').drawImage(video, 0, 0, probe.width, probe.height);
-          const foundSmall = await detectOn(probe, probe.width, probe.height);
+          const raw = await detectRaw(probe, probe.width, probe.height);
+          const foundSmall = raw?.corners;
           const found = foundSmall && Object.fromEntries(CORNER_KEYS.map((k) => [k, {
             x: foundSmall[k].x / scale, y: foundSmall[k].y / scale,
           }]));
-          const result = stabilizer.push(found, video.videoWidth, video.videoHeight);
+          const result = stabilizer.push(found, video.videoWidth, video.videoHeight, raw?.confidence ?? null);
           const wasStable = !!liveCorners;
           liveCorners = result.corners;
           drawQuad();
-          if (result.stable && !wasStable) updateStatus('اتحددت الورقة — التقط الفاتورة');
+          if (result.stable && !wasStable) updateStatus('اتحددت الورقة وثبتت — التقط الفاتورة');
           else if (!result.stable && wasStable) updateStatus('بنحدد الورقة… ثبّت إيدك');
         } finally { detecting = false; }
-      }, 500);
+      }, 400);
     } catch {
       status.textContent = 'الكاميرا الحية غير متاحة هنا — ارفع صورة أو استخدم كاميرا النظام';
       frame.replaceChildren(el('div', 'cam-empty', '📷'));
