@@ -83,23 +83,65 @@ test('مثبت التحديد: تحديدات مختلفة متناوبة لا �
   }
 });
 
-test('مثبت التحديد: بعد القفل الشكل مجمّد حرفيًا رغم اهتزاز الكاشف', () => {
-  // عيب v26: اهتزاز ±60px عدّى سماحية 12% فتذبذب المعروض ~10px شاشة
+test('مثبت التحديد: اهتزاز الكاشف المتناوب لا يهز المعروض', () => {
+  // عيب v26: اهتزاز ±60px عدّى سماحية 12% فتذبذب المعروض ~10px شاشة.
+  // التتبع الهادئ: متوسط آخر تحديدات + منطقة ميتة، فالمعروض يفضل حوالين
+  // مركز الورقة بحركة كلية صغيرة جدًا بدل مطاردة كل اهتزازة.
   const s = createCornerStabilizer();
   let locked;
   for (let i = 0; i < 4; i++) locked = s.push(quad(400, 200, 1100, 950), 1920, 1440);
   assert.equal(locked.stable, true);
-  for (let i = 0; i < 12; i++) {
+  const xs = [locked.corners.topLeft.x];
+  for (let i = 0; i < 20; i++) {
     const r = s.push(quad(400 + (i % 2 ? 60 : -60), 200 + (i % 2 ? 40 : -40), 1100, 950), 1920, 1440);
-    assert.deepEqual(r.corners, locked.corners, `اهتزاز ${i} حرّك الشكل`);
+    xs.push(r.corners.topLeft.x);
   }
+  const spread = Math.max(...xs) - Math.min(...xs);
+  assert.ok(spread < 10, `انتشار المعروض ${spread}px فيديو كبير`);
+  assert.ok(Math.abs(xs.at(-1) - 400) < 8, 'المعروض بعد عن مركز الورقة');
+});
+
+test('مثبت التحديد: يتبع الورقة بهدوء لما تتحرك ويضبط نفسه عليها', () => {
+  // توضيح محمد: التحديد يتحرك ويضبط نفسه، مش تجميد أعمى
+  const s = createCornerStabilizer();
+  let r;
+  for (let i = 0; i < 4; i++) r = s.push(quad(100, 100), 1000, 1400);
+  const diag = Math.hypot(1000, 1400);
+  let prev = r.corners.topLeft.x;
+  // الورقة تنزاح 15px كل تحديث ×10 (150px كلها)
+  for (let i = 1; i <= 10; i++) {
+    r = s.push(quad(100 + 15 * i, 100 + 8 * i), 1000, 1400);
+    const x = r.corners.topLeft.x;
+    assert.ok(x >= prev - 0.001, 'المعروض رجع لورا عكس حركة الورقة');
+    assert.ok(x - prev <= diag * 0.018 + 0.001, 'خطوة المعروض أكبر من الحد الهادئ');
+    prev = x;
+  }
+  assert.ok(prev > 170, `المعروض ما تبعش الورقة كفاية: ${prev}`);
+  // الورقة تقف: المعروض يكمل ضبط نفسه لحد ما يوصل لحوافها
+  for (let i = 0; i < 10; i++) r = s.push(quad(250, 180), 1000, 1400);
+  assert.ok(Math.abs(r.corners.topLeft.x - 250) < 10, `ما ضبطش نفسه: ${r.corners.topLeft.x}`);
+  assert.ok(Math.abs(r.corners.topLeft.y - 180) < 10);
+});
+
+test('مثبت التحديد: يضبط نفسه على الحواف لما الورقة تكبر وتدور شوية', () => {
+  const s = createCornerStabilizer();
+  let r;
+  for (let i = 0; i < 4; i++) r = s.push(quad(200, 200, 600, 800), 1000, 1400);
+  // تقريب تدريجي: الورقة تكبر من كل ناحية
+  for (let i = 1; i <= 8; i++) {
+    const g = i * 6;
+    r = s.push(quad(200 - g, 200 - g, 600 + 2 * g, 800 + 2 * g), 1000, 1400);
+  }
+  for (let i = 0; i < 10; i++) r = s.push(quad(152, 152, 696, 896), 1000, 1400);
+  assert.ok(Math.abs(r.corners.topLeft.x - 152) < 10, `زاوية شمال ما ضبطتش: ${r.corners.topLeft.x}`);
+  assert.ok(Math.abs(r.corners.bottomRight.x - 848) < 10, `زاوية يمين ما ضبطتش: ${r.corners.bottomRight.x}`);
 });
 
 test('مثبت التحديد: شكل منافس مستمر لا يسحب المعروض إلا بنقلة كاملة', () => {
   const s = createCornerStabilizer();
   let locked;
   for (let i = 0; i < 4; i++) locked = s.push(quad(100, 100), 1000, 1400);
-  // 4 تحديدات منافسة: المعروض ثابت حرفيًا (v26 كان بينزلق لها)
+  // 4 تحديدات منافسة: المعروض لا ينجر لها (v26 كان بينزلق لها)
   for (let i = 0; i < 4; i++) {
     const r = s.push(quad(300, 500, 500, 700), 1000, 1400);
     assert.equal(r.rejected, true);

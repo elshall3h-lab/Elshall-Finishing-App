@@ -89,27 +89,36 @@ export function isPlausibleQuad(corners, width, height) {
   return ratio >= 0.3 && ratio <= 3.2;
 }
 
-// مثبت تحديد الورقة — قفل مجمّد (إصلاح 21 ديسمبر 2026 بعد ما محمد جرّب
-// v26 ولسه التحديدات بتتحرك). عيب v26 المثبت بالأرقام: سماحية الاتفاق
-// كانت 12% من قطر الإطار (288px في فيديو 1920) فاهتزاز الكاشف الطبيعي
-// عدّى كأنه اتفاق، والشكل المعروض طارد كل تحديد بتنعيم EMA فتذبذب
-// ~10px على الشاشة كل نصف ثانية، وشكل منافس مستمر سحب المعروض له
-// تدريجيًا، و3 غيابات فكّت الثبات فرفّ الشكل.
+// مثبت تحديد الورقة — تتبع هادئ يضبط نفسه (توضيح محمد 21 ديسمبر 2026:
+// التحديد المفروض يتحرك ويضبط نفسه على حواف الورقة، مش تجميد أعمى،
+// وفي نفس الوقت بلا اهتزاز ولا تناوب بين أشكال).
 //
-// القاعدة الجديدة: لا شكل قبل ما 4 تحديدات من آخر 7 تتجمع حوالين نفس
-// الورقة في نطاق ضيق (3% من القطر) من آخر 5 — التناوب بين شكلين ما يكملش
-// النصاب أبدًا. القفل على وسيط التجمع (يقاوم القيم الشاذة) وبعد القفل
-// الشكل مجمّد حرفيًا: لا تنعيم ولا مطاردة، فاهتزاز الكاشف ما يبانش.
-// إعادة القفل على ورقة تانية محتاجة 5 تحديدات بعيدة متفقة على بعضها
-// (نقلة مقصودة)، والغياب 8 مرات يفك القفل للإطار الإرشادي الثابت.
+// الاكتساب: لا شكل قبل ما 4 تحديدات من آخر 5 تتجمع حوالين نفس الورقة
+// في نطاق ضيق (3% من القطر) — التناوب بين شكلين ما يكملش النصاب أبدًا،
+// والقفل الأول على وسيط التجمع (يقاوم القيم الشاذة).
+// التتبع بعد الاكتساب: الهدف هو متوسط آخر 5 تحديدات قريبة من المعروض
+// (التناوب ±اهتزاز حوالين نفس الورقة متوسطه ثابت في النص)، ومنطقة ميتة
+// 0.4% من القطر تبتلع الاهتزاز الصغير فلا حركة أصلًا، ولو الورقة اتحركت
+// فعلًا يتحرك المعروض ناحية الهدف بجزء من المسافة وبحد أقصى 1.8% من
+// القطر في التحديث الواحد — يتبعها بهدوء ويضبط نفسه على حوافها من غير
+// قفز ولا مطاردة لكل اهتزازة. الواجهة تنزلق بصريًا بين التحديثات.
+// التتبع يقبل التحديد القريب من المعروض أو القريب من آخر تحديد مقبول
+// (الورقة بتتحرك بخطوات صغيرة متتالية حتى لو بعدت عن المعروض المتأخر
+// وراها)، أما شكل بعيد منافس ظهر فجأة فلا يسحب المعروض: إعادة الاكتساب
+// محتاجة 5 تحديدات بعيدة متفقة على بعضها (نقلة مقصودة)، والغياب 8 مرات
+// يفك التحديد للإطار
+// الإرشادي الثابت. ثقة أقل من 0.6 وشكل غير معقول هندسيًا لا يدخلان.
 export function createCornerStabilizer({
   requiredCluster = 4, historySize = 5, clusterRatio = 0.03,
   nearLockedRatio = 0.04, relockCluster = 5, maxMisses = 8,
-  minConfidence = 0.6,
+  minConfidence = 0.6, deadbandRatio = 0.004,
+  followAlpha = 0.5, maxStepRatio = 0.018, trackStepRatio = 0.045,
 } = {}) {
-  let locked = null;      // الشكل المجمّد المعروض فعلًا
+  let locked = null;      // الشكل المعروض فعلًا (يتبع الورقة بهدوء)
   let history = [];       // آخر تحديدات أثناء البحث
-  let moveHistory = [];   // تحديدات بعيدة عن القفل (نقلة محتملة)
+  let trackHistory = [];  // آخر تحديدات قريبة أثناء التتبع
+  let lastAccepted = null; // آخر تحديد دخل التتبع (بوابة الخطوة الصغيرة)
+  let moveHistory = [];   // تحديدات بعيدة عن المعروض (نقلة محتملة)
   let misses = 0;
   const clone = (c) => Object.fromEntries(CORNER_KEYS.map((k) => [k, { ...c[k] }]));
   const maxShift = (a, b, diagonal) =>
@@ -117,6 +126,10 @@ export function createCornerStabilizer({
   const medianOf = (list) => Object.fromEntries(CORNER_KEYS.map((k) => [k, {
     x: [...list.map((c) => c[k].x)].sort((m, n) => m - n)[Math.floor(list.length / 2)],
     y: [...list.map((c) => c[k].y)].sort((m, n) => m - n)[Math.floor(list.length / 2)],
+  }]));
+  const meanOf = (list) => Object.fromEntries(CORNER_KEYS.map((k) => [k, {
+    x: list.reduce((sum, c) => sum + c[k].x, 0) / list.length,
+    y: list.reduce((sum, c) => sum + c[k].y, 0) / list.length,
   }]));
   // أكبر تجمع تحديدات متفقة على نفس الورقة داخل القائمة
   const bestCluster = (list, diagonal) => {
@@ -138,20 +151,37 @@ export function createCornerStabilizer({
         (confidence == null || confidence >= minConfidence);
       if (!usable) {
         misses++;
-        if (locked && misses >= maxMisses) { locked = null; moveHistory = []; }
+        if (locked && misses >= maxMisses) { locked = null; moveHistory = []; trackHistory = []; lastAccepted = null; }
         if (!locked && misses >= 3) history = [];
         return out();
       }
       misses = 0;
       if (locked) {
-        if (maxShift(found, locked, diagonal) <= nearLockedRatio) {
+        const nearShown = maxShift(found, locked, diagonal) <= nearLockedRatio;
+        const smallStep = lastAccepted &&
+          maxShift(found, lastAccepted, diagonal) <= trackStepRatio;
+        if (nearShown || smallStep) {
           moveHistory = [];
-          return out(); // مجمّد: نفس القيم حرفيًا مهما اهتز الكاشف
+          lastAccepted = clone(found);
+          trackHistory = [...trackHistory, clone(found)].slice(-historySize);
+          const target = meanOf(trackHistory);
+          const shift = maxShift(target, locked, diagonal);
+          if (shift <= deadbandRatio) return out(); // اهتزاز صغير: لا حركة
+          const factor = Math.min(followAlpha, maxStepRatio / shift);
+          for (const k of CORNER_KEYS) {
+            locked[k] = {
+              x: locked[k].x + (target[k].x - locked[k].x) * factor,
+              y: locked[k].y + (target[k].y - locked[k].y) * factor,
+            };
+          }
+          return out({ tracking: true });
         }
         moveHistory = [...moveHistory, clone(found)].slice(-6);
         const cluster = bestCluster(moveHistory, diagonal);
         if (cluster.length >= relockCluster) {
           locked = medianOf(cluster);
+          trackHistory = cluster.map(clone);
+          lastAccepted = clone(found);
           moveHistory = [];
           return out({ relocked: true });
         }
@@ -161,12 +191,14 @@ export function createCornerStabilizer({
       const cluster = bestCluster(history, diagonal);
       if (cluster.length >= requiredCluster) {
         locked = medianOf(cluster);
+        trackHistory = cluster.map(clone);
+        lastAccepted = clone(found);
         history = [];
         return out({ streak: cluster.length });
       }
       return out({ streak: cluster.length });
     },
-    reset() { locked = null; history = []; moveHistory = []; misses = 0; },
+    reset() { locked = null; history = []; moveHistory = []; trackHistory = []; lastAccepted = null; misses = 0; },
   };
 }
 
@@ -318,6 +350,7 @@ export async function openDocumentCamera({
 
   let stream = null;
   let detectTimer = 0;
+  let cancelLiveAnim = null;
   let sourceCanvas = null;
   let originalFile = null;
   let corners = null;
@@ -338,6 +371,7 @@ export async function openDocumentCamera({
   function trackUrl(url) { objectUrls.push(url); return url; }
   function stopStream() {
     clearInterval(detectTimer);
+    cancelLiveAnim?.(); cancelLiveAnim = null;
     stream?.getTracks().forEach((t) => t.stop());
     stream = null;
   }
@@ -408,9 +442,11 @@ export async function openDocumentCamera({
     let liveCorners = null;
     let liveStabilizer = null;
     let liveDraw = null;
+    let clearLiveDisplay = null;
     const resetBtn = button('cam-btn', 'إعادة التحديد', () => {
       liveStabilizer?.reset();
       liveCorners = null;
+      clearLiveDisplay?.();
       liveDraw?.();
       updateStatus('بنحدد الورقة… ثبّت إيدك');
     });
@@ -427,18 +463,51 @@ export async function openDocumentCamera({
       // (كان يرفّ ويعرض أشكالًا متحركة)، ولا شكل قبل ثبات التحديد:
       // قبل الثبات إطار إرشادي ثابت فقط.
       let quadEl = null;
+      // المعروض ينزلق بصريًا ناحية هدف المثبت بين تحديثات الكشف (كل
+      // 300ms) فالحركة ناعمة متصلة، لا خطوات ولا اهتزاز. الالتقاط
+      // يستخدم هدف المثبت نفسه (liveCorners) لا المعروض المنزلق.
+      let displayCorners = null;
+      let animId = 0;
+      let lastAnimTs = 0;
+      clearLiveDisplay = () => { displayCorners = null; };
       const drawQuad = () => {
         if (!video.videoWidth) return;
         frame.style.setProperty('--cam-ratio', String(video.videoWidth / video.videoHeight));
         frame.style.aspectRatio = `${video.videoWidth} / ${video.videoHeight}`;
-        const points = liveCorners || defaultCorners(video.videoWidth, video.videoHeight, 0.06);
+        const points = displayCorners || defaultCorners(video.videoWidth, video.videoHeight, 0.06);
         if (!quadEl) { quadEl = quadSvg(points, video.videoWidth, video.videoHeight); frame.append(quadEl); }
         quadEl.setAttribute('viewBox', `0 0 ${video.videoWidth} ${video.videoHeight}`);
         quadEl.querySelector('polygon').setAttribute('points',
           CORNER_KEYS.map((k) => `${points[k].x},${points[k].y}`).join(' '));
         quadEl.classList.toggle('stable', !!liveCorners);
       };
+      const animateQuad = (ts) => {
+        animId = requestAnimationFrame(animateQuad);
+        if (!liveCorners) { displayCorners = null; lastAnimTs = ts; drawQuad(); return; }
+        if (!displayCorners) {
+          displayCorners = Object.fromEntries(CORNER_KEYS.map((k) => [k, { ...liveCorners[k] }]));
+          lastAnimTs = ts; drawQuad(); return;
+        }
+        const dt = Math.min(100, Math.max(0, ts - lastAnimTs));
+        lastAnimTs = ts;
+        const factor = 1 - Math.exp(-dt / 140); // انزلاق هادئ ~140ms
+        let maxMove = 0;
+        for (const k of CORNER_KEYS) {
+          const dx = liveCorners[k].x - displayCorners[k].x;
+          const dy = liveCorners[k].y - displayCorners[k].y;
+          maxMove = Math.max(maxMove, Math.hypot(dx, dy));
+          displayCorners[k] = {
+            x: displayCorners[k].x + dx * factor,
+            y: displayCorners[k].y + dy * factor,
+          };
+        }
+        if (maxMove < 0.5) displayCorners = Object.fromEntries(
+          CORNER_KEYS.map((k) => [k, { ...liveCorners[k] }]));
+        drawQuad();
+      };
+      cancelLiveAnim = () => cancelAnimationFrame(animId);
       drawQuad();
+      animId = requestAnimationFrame(animateQuad);
       const stabilizer = createCornerStabilizer();
       liveStabilizer = stabilizer;
       liveDraw = drawQuad;
@@ -462,10 +531,10 @@ export async function openDocumentCamera({
           const wasStable = !!liveCorners;
           liveCorners = result.corners;
           drawQuad();
-          if (result.stable && !wasStable) updateStatus('اتحددت الورقة وثبتت — التقط الفاتورة');
+          if (result.stable && !wasStable) updateStatus('اتحددت الورقة — التقط الفاتورة');
           else if (!result.stable && wasStable) updateStatus('بنحدد الورقة… ثبّت إيدك');
         } finally { detecting = false; }
-      }, 400);
+      }, 300);
     } catch {
       status.textContent = 'الكاميرا الحية غير متاحة هنا — ارفع صورة أو استخدم كاميرا النظام';
       frame.replaceChildren(el('div', 'cam-empty', '📷'));
