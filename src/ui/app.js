@@ -93,7 +93,9 @@ const pdfMiniIcon = () => h('img', {
 // بوحدتها متر/قطعة/عدد/مقطوعية وسعر
 // وإجمالي) ومجموع كل بند، ثم الإجمالي النهائي والمحصَّل وصافي المستحق.
 // نسبة إشراف المكتب ظاهرة بمبلغها لأنها تُضاف على العميل وتختفي لو صفر،
-// وبلا خصم ولا أرباح ولا أسعار مورد. تُعرض في أي وقت قبل القفل أو الطباعة.
+// والخصومات ظاهرة للعميل بقرار محمد: تفاصيل قبل الخصم وسطر خصم بالسالب
+// ومجموع البند بعد الخصم، وبلا أرباح ولا أسماء موردين. تُعرض في أي وقت
+// قبل القفل أو الطباعة.
 function statementPaper(st) {
   const row = (k, v, cls = '') => h('div', { class: 'row' }, h('span', { class: 'k' }, k), h('span', { class: 'num ' + cls }, v));
   const detailTable = (group) => h('div', { class: 'statement-group' },
@@ -106,8 +108,17 @@ function statementPaper(st) {
         h('span', { class: 'num' }, formatQtyUnit(r)),
         h('span', { class: 'num' }, r.unitPrice == null ? '—' : money(r.unitPrice).replace(' ج.م', '')),
         h('span', { class: 'num statement-amount' }, money(r.amount).replace(' ج.م', ''))))),
-    h('div', { class: 'statement-subtotal' },
-      h('span', {}, `مجموع ${group.name}`), h('span', { class: 'num' }, money(group.subtotal))));
+    ...(group.discount > 0
+      ? [
+        h('div', { class: 'statement-subtotal' },
+          h('span', {}, `مجموع ${group.name} قبل الخصم`), h('span', { class: 'num' }, money(group.grossSubtotal))),
+        h('div', { class: 'statement-subtotal statement-discount' },
+          h('span', {}, `خصم ${group.name}`), h('span', { class: 'num' }, money(-group.discount))),
+        h('div', { class: 'statement-subtotal' },
+          h('span', {}, `مجموع ${group.name} بعد الخصم`), h('span', { class: 'num' }, money(group.subtotal))),
+      ]
+      : [h('div', { class: 'statement-subtotal' },
+        h('span', {}, `مجموع ${group.name}`), h('span', { class: 'num' }, money(group.subtotal)))]));
   return h('div', { class: 'paper' },
     h('div', { class: 'paper-head' },
       h('img', { class: 'paper-logo', src: 'icons/icon-512.png', alt: 'شعار مكتب الشال للتشطيبات المعمارية' }),
@@ -119,7 +130,7 @@ function statementPaper(st) {
       st.address && row('العنوان', st.address, 'val'),
       row('التاريخ', st.date, 'val'),
       ...(st.groups || []).map(detailTable),
-      ...st.rows.map(([k, v]) => row(k, money(v), k === 'المحصَّل' ? 'pos' : (k === 'الإجمالي النهائي' || k === 'صافي المستحق' ? 'big' : ''))),
+      ...st.rows.map(([k, v]) => row(k, money(v), (k === 'المحصَّل' || k === 'إجمالي الخصومات') ? 'pos' : (k === 'الإجمالي النهائي' || k === 'صافي المستحق' ? 'big' : ''))),
       h('div', { class: 'paper-foot' }, 'شكراً لتعاملكم معنا')));
 }
 
@@ -268,7 +279,7 @@ route(/^\/reports$/, async () => {
     h('span', { class: 'num' }, money(amt))));
   // سطر الخصم يظهر فقط لو فيه خصم أكبر من صفر.
   if (discountTotal > 0) c1.append(h('div', { class: 'row' },
-    h('span', { class: 'k' }, 'إجمالي خصومات البنود (داخلي)'), h('span', { class: 'num' }, money(discountTotal))));
+    h('span', { class: 'k' }, 'إجمالي خصومات البنود'), h('span', { class: 'num' }, money(discountTotal))));
   v.append(c1, h('h2', {}, 'حسب المشروع'));
   const c2 = h('div', { class: 'card' });
   for (const p of projects.filter((p) => !p.archived)) {
@@ -398,7 +409,7 @@ route(/^\/project\/(.+)$/, async (m) => {
   v.append(h('div', { class: 'card' },
     h('div', { class: 'sub' }, [p.client, p.address].filter(Boolean).join(' • ')),
     h('div', { class: 'row' }, h('span', { class: 'k' }, 'إجمالي التكلفة (الصافي)'), h('span', { class: 'num big' }, money(s.cost))),
-    s.discountTotal > 0 && h('div', { class: 'row' }, h('span', { class: 'k' }, 'منها خصومات بنود (داخلي)'), h('span', { class: 'num' }, money(s.discountTotal))),
+    s.discountTotal > 0 && h('div', { class: 'row' }, h('span', { class: 'k' }, 'منها خصومات بنود'), h('span', { class: 'num' }, money(s.discountTotal))),
     h('div', { class: 'row' }, h('span', { class: 'k' }, 'المحصَّل من العميل'), h('span', { class: 'num pos' }, money(s.collected))),
     h('div', { class: 'row' }, h('span', { class: 'k' }, 'صافي المستحق'), h('span', { class: 'num big' }, money(s.netDue))),
     p.budget != null && h('div', { class: 'row' }, h('span', { class: 'k' }, 'الميزانية التقديرية'), h('span', { class: 'num' }, money(p.budget))),
@@ -884,7 +895,7 @@ route(/^\/final\/(.+)$/, async (m) => {
   }));
   v.append(field('نسبة إشراف المكتب %', pctIn), rows, closeBtn);
   drawRows();
-  // طباعة ومشاركة كشف العميل المفصّل بالبنود، بلا نسبة ولا خصم ولا أسعار مورد.
+  // طباعة ومشاركة كشف العميل المفصّل بالبنود والخصومات، بلا أرباح ولا أسماء موردين.
   const clientStatement = () => {
     const bp = pctBp();
     if (closed && bp == null) return buildClientStatement(p, closed.summary, { revision: closed.revision, date: closed.approvedAt.slice(0, 10), transactions: closed.lines || txs, items });

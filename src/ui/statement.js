@@ -1,11 +1,14 @@
 // كشف العميل النهائي بتفاصيل كل بند: البيان والكمية بوحدتها (متر/قطعة/
 // عدد/مقطوعية) والسعر والإجمالي ومجموع البند. القديم بلا وحدة يفضل مترًا.
-// مجموع التفاصيل = إجمالي البنود قبل نسبة إشراف المكتب، ثم تظهر النسبة ومبلغها
-// للعميل لأنها تُضاف عليه، ويختفي سطرها لو صفر.
-// الخصم يُوزَّع على التفاصيل دون إظهاره، فلا تظهر أسعار المورد الأصلية ولا الأرباح.
+// التفاصيل تظهر قبل الخصم، ولكل بند فيه خصم سطر «خصم» بالسالب ثم مجموع
+// البند بعد الخصم، وفي الملخص إجمالي البنود قبل الخصم وإجمالي الخصومات
+// وإجمالي البنود بعد الخصم — بقرار محمد 21 ديسمبر 2026: الخصومات تظهر
+// للعميل في الكشف. لو مفيش خصم تختفي سطوره كلها. نسبة إشراف المكتب
+// تظهر بمبلغها لأنها تُضاف عليه، وتختفي لو صفر، وتُحسب على الصافي.
+// لا أرباح ولا أسماء موردين في الكشف.
 import { formatEGP } from '../core/money.js';
 import { TX_TYPES } from '../core/schema.js';
-import { txGross, txNet } from '../core/calc.js';
+import { txGross, txDiscount } from '../core/calc.js';
 import { normalizeUnit, qtyUnitText, formatQtyNumber } from '../core/units.js';
 
 const isCost = (tx) => TX_TYPES[tx?.type]?.kind === 'cost';
@@ -31,8 +34,6 @@ function allocate(total, weights) {
 
 function detailRowsForTx(tx) {
   const gross = txGross(tx);
-  const net = txNet(tx);
-  const netFactor = gross > 0 ? net / gross : 0;
   const txDesc = clean(tx.description);
   const typeLabel = TX_TYPES[tx.type]?.label || 'بند';
   const details = Array.isArray(tx.details) ? tx.details.filter(Boolean) : [];
@@ -48,8 +49,8 @@ function detailRowsForTx(tx) {
         qty: Number(d.qty) > 0 ? Number(d.qty) : null,
         unit: normalizeUnit(d.unit),
         sourceUnitPrice: Number(d.unitPrice) > 0 ? Number(d.unitPrice) : null,
-        // وزن التفصيلة بالصافي بعد خصم الحركة، دون إظهار الخصم أو الإجمالي قبله.
-        weight: Math.max(0, Number(d.amount) || 0) * netFactor,
+        // وزن التفصيلة قبل الخصم؛ الخصم يظهر سطرًا مستقلًا تحت مجموع البند.
+        weight: Math.max(0, Number(d.amount) || 0),
       };
     });
   }
@@ -59,7 +60,7 @@ function detailRowsForTx(tx) {
     qty: Number(tx.qty) > 0 ? Number(tx.qty) : null,
     unit: normalizeUnit(tx.unit),
     sourceUnitPrice: Number(tx.unitPrice) > 0 ? Number(tx.unitPrice) : null,
-    weight: Math.max(0, net),
+    weight: Math.max(0, gross),
   }];
 }
 
@@ -86,10 +87,13 @@ export function buildClientStatement(project, summary, {
         order: Number.isFinite(item?.order) ? item.order : Number.MAX_SAFE_INTEGER,
         firstSeen: groupsByKey.size,
         rows: [],
+        grossSubtotal: 0,
+        discount: 0,
         subtotal: 0,
       });
     }
     const group = groupsByKey.get(key);
+    group.discount += txDiscount(tx);
     for (const row of detailRowsForTx(tx)) {
       const placed = { ...row, group };
       group.rows.push(placed);
@@ -97,9 +101,15 @@ export function buildClientStatement(project, summary, {
     }
   }
 
-  // توزيع إجمالي البنود (قبل نسبة إشراف المكتب) على التفاصيل بالقروش دون
-  // كسور ضائعة، فيطابق مجموع كل بند ومجموع البنود الرقم الظاهر للعميل تمامًا.
-  const allocated = allocate(itemsTotal, flatRows.map((r) => r.weight));
+  // إجمالي الخصومات من الحركات نفسها، ولو الكشف بلا حركات ممررة من الملخص.
+  const groupsDiscount = [...groupsByKey.values()].reduce((sum, g) => sum + g.discount, 0);
+  const discountTotal = flatRows.length ? groupsDiscount : (summary.discountTotal ?? 0);
+  const grossItemsTotal = itemsTotal + discountTotal;
+
+  // توزيع إجمالي البنود قبل الخصم على التفاصيل بالقروش دون كسور ضائعة،
+  // فيطابق مجموع كل بند قبل الخصم الرقم الظاهر للعميل تمامًا، ومجموع
+  // البند بعد الخصم = قبله − خصمه، ومجموع الصوافي = إجمالي البنود بعد الخصم.
+  const allocated = allocate(grossItemsTotal, flatRows.map((r) => r.weight));
   flatRows.forEach((row, i) => {
     row.amount = allocated[i] || 0;
     row.unitPrice = row.qty
@@ -107,7 +117,7 @@ export function buildClientStatement(project, summary, {
       : (row.sourceUnitPrice && row.weight > 0
         ? row.sourceUnitPrice * (row.amount / row.weight)
         : null);
-    row.group.subtotal += row.amount;
+    row.group.grossSubtotal += row.amount;
     delete row.weight;
     delete row.sourceUnitPrice;
     delete row.group;
@@ -115,7 +125,10 @@ export function buildClientStatement(project, summary, {
 
   const groups = [...groupsByKey.values()]
     .sort((a, b) => a.order - b.order || a.firstSeen - b.firstSeen)
-    .map(({ order, firstSeen, ...group }) => group);
+    .map(({ order, firstSeen, ...group }) => ({
+      ...group,
+      subtotal: group.grossSubtotal - group.discount,
+    }));
 
   return {
     title: draft ? 'الكشف النهائي — بروفة' : 'الكشف النهائي',
@@ -127,10 +140,20 @@ export function buildClientStatement(project, summary, {
     revision: revision ?? null,
     groups,
     itemsTotal,
+    grossItemsTotal,
+    discountTotal,
     supervisionPercentBp,
     supervisionAmount,
     rows: [
-      ['إجمالي البنود', itemsTotal],
+      // الخصومات تظهر للعميل: قبل الخصم، ثم إجمالي الخصومات بالسالب،
+      // ثم بعد الخصم. لو مفيش خصم يبقى سطر «إجمالي البنود» وحده كما كان.
+      ...(discountTotal > 0
+        ? [
+          ['إجمالي البنود قبل الخصم', grossItemsTotal],
+          ['إجمالي الخصومات', -discountTotal],
+          ['إجمالي البنود بعد الخصم', itemsTotal],
+        ]
+        : [['إجمالي البنود', itemsTotal]]),
       // نسبة إشراف المكتب تظهر للعميل بمبلغها لأنها تُضاف عليه، وتختفي لو صفر.
       ...(supervisionPercentBp > 0
         ? [[`نسبة إشراف المكتب (${supervisionPercentBp / 100}%)`, supervisionAmount]]
@@ -163,7 +186,13 @@ export function statementText(st) {
     for (const r of group.rows) {
       lines.push(`${r.desc} | ${formatQtyUnit(r)} | ${r.unitPrice == null ? '—' : formatEGP(r.unitPrice)} | ${formatEGP(r.amount)}`);
     }
-    lines.push(`مجموع ${group.name}: ${formatEGP(group.subtotal)}`);
+    if (group.discount > 0) {
+      lines.push(`مجموع ${group.name} قبل الخصم: ${formatEGP(group.grossSubtotal)}`);
+      lines.push(`خصم ${group.name}: ${formatEGP(-group.discount)}`);
+      lines.push(`مجموع ${group.name} بعد الخصم: ${formatEGP(group.subtotal)}`);
+    } else {
+      lines.push(`مجموع ${group.name}: ${formatEGP(group.subtotal)}`);
+    }
   }
   lines.push('');
   for (const [k, v] of st.rows) lines.push(`${k}: ${formatEGP(v)}`);
@@ -217,15 +246,28 @@ export async function statementPdfBlob(st) {
   if (st.client) info.push(['العميل', st.client]);
   if (st.address) info.push(['العنوان', st.address]);
   info.push(['التاريخ', st.date]);
-  blocks.push({ kind: 'info', rows: info, height: info.length * 72 + 28 });
+  blocks.push({ kind: 'info', rows: info, height: info.length * 64 + 20 });
 
   for (const group of st.groups || []) {
-    blocks.push({ kind: 'group', text: group.name, height: 82 });
-    blocks.push({ kind: 'tableHead', height: 64 });
+    blocks.push({ kind: 'group', text: group.name, height: 72 });
+    blocks.push({ kind: 'tableHead', height: 56 });
     for (const r of group.rows) blocks.push({ kind: 'detail', row: r });
-    blocks.push({ kind: 'subtotal', text: `مجموع ${group.name}`, amount: group.subtotal, height: 82 });
+    if (group.discount > 0) {
+      // سطور قبل الخصم/خصم/بعد الخصم لا تنفصل عن بعضها بين الصفحات.
+      blocks.push({ kind: 'subtotal', text: `مجموع ${group.name} قبل الخصم`, amount: group.grossSubtotal, height: 70, keepWithNext: 150 });
+      blocks.push({ kind: 'subtotal', text: `خصم ${group.name}`, amount: -group.discount, height: 70, discount: true, keepWithNext: 80 });
+      blocks.push({ kind: 'subtotal', text: `مجموع ${group.name} بعد الخصم`, amount: group.subtotal, height: 70 });
+    } else {
+      blocks.push({ kind: 'subtotal', text: `مجموع ${group.name}`, amount: group.subtotal, height: 70 });
+    }
   }
-  blocks.push({ kind: 'totals', rows: st.rows, height: st.rows.length * 92 + 36 });
+  // سطور الملخص كتل منفصلة تتدفق بين الصفحات بدل كتلة واحدة تقفز لصفحة
+  // فارغة، والمحصَّل لا ينفصل عن صافي المستحق.
+  blocks.push({ kind: 'spacer', height: 16 });
+  for (const [label, value] of st.rows) {
+    blocks.push({ kind: 'totalRow', label, value, height: 80,
+      keepWithNext: label === 'المحصَّل' ? 90 : 0 });
+  }
 
   const measureCanvas = document.createElement('canvas');
   const mx = measureCanvas.getContext('2d');
@@ -233,7 +275,7 @@ export async function statementPdfBlob(st) {
   for (const block of blocks) {
     if (block.kind === 'detail') {
       block.descLines = wrapText(mx, block.row.desc, 320);
-      block.height = Math.max(76, block.descLines.length * 46 + 28);
+      block.height = Math.max(68, block.descLines.length * 44 + 24);
     }
   }
 
@@ -242,8 +284,9 @@ export async function statementPdfBlob(st) {
   let used = 0;
   const pageCapacity = H - 380 - 110;
   for (const block of blocks) {
-    const keepWithNext = block.kind === 'group' || block.kind === 'tableHead';
-    if (page.length && used + block.height + (keepWithNext ? 150 : 0) > pageCapacity) {
+    const keepWithNext = (block.kind === 'group' || block.kind === 'tableHead')
+      ? 150 : (block.keepWithNext || 0);
+    if (page.length && used + block.height + keepWithNext > pageCapacity) {
       pages.push(page);
       page = [];
       used = 0;
@@ -288,12 +331,12 @@ export async function statementPdfBlob(st) {
       if (block.kind === 'info') {
         for (const [label, value] of block.rows) {
           x.font = '400 38px Cairo, Tahoma, sans-serif';
-          x.fillStyle = '#6b6250'; x.textAlign = 'right'; x.fillText(label, W - M, y + 42);
-          x.fillStyle = '#1c1f24'; x.textAlign = 'left'; x.fillText(String(value), M, y + 42);
-          rule(y + 64);
-          y += 72;
+          x.fillStyle = '#6b6250'; x.textAlign = 'right'; x.fillText(label, W - M, y + 38);
+          x.fillStyle = '#1c1f24'; x.textAlign = 'left'; x.fillText(String(value), M, y + 38);
+          rule(y + 54);
+          y += 64;
         }
-        y += 28;
+        y += 20;
       } else if (block.kind === 'group') {
         x.fillStyle = '#f6ecd2'; x.fillRect(M, y, W - M * 2, 66);
         x.fillStyle = '#4a3a12'; x.textAlign = 'right';
@@ -312,7 +355,7 @@ export async function statementPdfBlob(st) {
         const r = block.row;
         x.fillStyle = '#1c1f24'; x.font = '400 34px Cairo, Tahoma, sans-serif';
         x.textAlign = 'right';
-        block.descLines.forEach((line, i) => x.fillText(line, W - M - 18, y + 42 + i * 46));
+        block.descLines.forEach((line, i) => x.fillText(line, W - M - 18, y + 40 + i * 44));
         x.textAlign = 'center';
         x.fillText(formatQtyUnit(r), 745, y + 42);
         x.fillText(r.unitPrice == null ? '—' : moneyText(r.unitPrice), 525, y + 42);
@@ -322,23 +365,22 @@ export async function statementPdfBlob(st) {
         rule(y + block.height - 8);
         y += block.height;
       } else if (block.kind === 'subtotal') {
-        x.fillStyle = '#4a3a12'; x.font = '700 38px Cairo, Tahoma, sans-serif';
-        x.textAlign = 'right'; x.fillText(block.text, W - M - 18, y + 48);
-        x.textAlign = 'left'; x.fillText(formatEGP(block.amount), M + 18, y + 48);
-        rule(y + 68);
+        x.fillStyle = block.discount ? '#0e7a3c' : '#4a3a12'; x.font = '700 38px Cairo, Tahoma, sans-serif';
+        x.textAlign = 'right'; x.fillText(block.text, W - M - 18, y + 44);
+        x.textAlign = 'left'; x.fillText(formatEGP(block.amount), M + 18, y + 44);
+        rule(y + 60);
         y += block.height;
-      } else if (block.kind === 'totals') {
-        y += 12;
-        block.rows.forEach(([label, value]) => {
-          const big = label === 'الإجمالي النهائي' || label === 'صافي المستحق';
-          x.font = `700 ${big ? 46 : 38}px Cairo, Tahoma, sans-serif`;
-          x.fillStyle = '#6b6250'; x.textAlign = 'right'; x.fillText(label, W - M, y + 48);
-          x.fillStyle = label === 'المحصَّل' ? '#0e7a3c' : '#1c1f24';
-          x.textAlign = 'left'; x.fillText(formatEGP(value), M, y + 48);
-          rule(y + 72);
-          y += 92;
-        });
-        y += 24;
+      } else if (block.kind === 'spacer') {
+        y += block.height;
+      } else if (block.kind === 'totalRow') {
+        const { label, value } = block;
+        const big = label === 'الإجمالي النهائي' || label === 'صافي المستحق';
+        x.font = `700 ${big ? 46 : 38}px Cairo, Tahoma, sans-serif`;
+        x.fillStyle = '#6b6250'; x.textAlign = 'right'; x.fillText(label, W - M, y + 46);
+        x.fillStyle = (label === 'المحصَّل' || label === 'إجمالي الخصومات') ? '#0e7a3c' : '#1c1f24';
+        x.textAlign = 'left'; x.fillText(formatEGP(value), M, y + 46);
+        rule(y + 66);
+        y += block.height;
       }
     }
 
