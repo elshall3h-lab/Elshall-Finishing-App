@@ -383,6 +383,9 @@ input,select,textarea{font-size:17px}
 .preview-pct-box input:focus{outline:none;box-shadow:none}
 .preview-pct-box:focus-within{border-color:var(--gold2);box-shadow:0 0 0 3px rgba(227,200,120,.20)}
 .preview-pct-sign{color:var(--gold2);font-weight:800;font-size:16px}
+.preview-settle-sign{font-size:13px;white-space:nowrap}
+.preview-settle-msg{margin-block-start:10px;color:#ffb4a2;font-size:14px;font-weight:700;line-height:1.5}
+.preview-settle-msg:empty{display:none;margin-block-start:0}
 .preview-keys{display:grid;grid-template-columns:1fr 1.15fr 1fr;gap:8px;margin-top:12px}
 .preview-foot{display:grid;grid-template-columns:1.35fr 1fr;gap:8px}
 .preview-final,.preview-back{display:flex;align-items:center;justify-content:center;

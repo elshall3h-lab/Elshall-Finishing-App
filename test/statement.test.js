@@ -32,14 +32,14 @@ test('الخصم يظهر للعميل في الكشف بالسالب، والإ
   const st = buildClientStatement({ name: 'شقة القبطان' }, finalStatementSummary(txs, 0), { date: '2026-12-18', draft: true });
   assert.deepEqual(st.rows, [
     ['إجمالي البنود قبل الخصم', 9102500],
-    ['إجمالي الخصومات', -2500],
+    ['إجمالي خصومات البنود', -2500],
     ['إجمالي البنود بعد الخصم', 9100000],
     ['الإجمالي النهائي', 9100000],
     ['المحصَّل', 0],
     ['صافي المستحق', 9100000],
   ]);
   const text = statementText(st);
-  assert.match(text, /إجمالي الخصومات: -25\.00 ج\.م/);
+  assert.match(text, /إجمالي خصومات البنود: -25\.00 ج\.م/);
   assert.ok(!/مورد|ربح|sup1/.test(text));
 });
 
@@ -99,7 +99,7 @@ test('كشف العميل يعرض كل بند بتفاصيله ومجموعه �
   assert.match(text, /مجموع الدهانات:/);
   assert.ok(!/خصم الدهانات/.test(text)); // بند بلا خصم: لا سطر خصم له
   assert.match(text, /إجمالي البنود قبل الخصم:/);
-  assert.match(text, /إجمالي الخصومات: -25\.00 ج\.م/);
+  assert.match(text, /إجمالي خصومات البنود: -25\.00 ج\.م/);
   assert.match(text, /إجمالي البنود بعد الخصم:/);
   assert.match(text, /نسبة إشراف المكتب \(10%\):/);
   assert.ok(!/مورد|ربح|أرباح|sup-secret/.test(text));
@@ -163,4 +163,41 @@ test('مشاركة PDF وواتساب: ملف فقط مع سطر تعريفي و
   assert.equal(share, 'مكتب الشال للتشطيبات المعمارية — مشروع شقه القبطان');
   assert.ok(!share.includes('\n'));
   assert.ok(!/البيان|الإجمالي|ج\.م|القبطان:|التاريخ/.test(share.replace('شقه القبطان', '')));
+});
+
+
+test('خصم تسوية الحساب يظهر للعميل بعد الإشراف ويسوّي المبلغ الصغير المتبقي', () => {
+  const txs = [
+    { type: 'supply_install', grossAmount: 9102500, discount: 2500, amount: 9100000 },
+    { type: 'labor', amount: 7200000 },
+    { type: 'client_collection', amount: 17925000 },
+  ];
+  // صافي البنود 163,000 + إشراف 10% = 179,300، محصَّل 179,250، متبقٍّ 50.
+  const sum = finalStatementSummary(txs, 1000, 5000);
+  assert.equal(sum.totalBeforeSettlement, 17930000);
+  assert.equal(sum.settlementDiscount, 5000);
+  assert.equal(sum.totalAfterProfit, 17925000);
+  assert.equal(sum.netDueBeforeSettlement, 5000);
+  assert.equal(sum.netDue, 0);
+  const st = buildClientStatement({ name: 'شقة القبطان' }, sum, { date: '2026-12-21', draft: true, transactions: txs });
+  assert.deepEqual(st.rows, [
+    ['إجمالي البنود قبل الخصم', 16302500],
+    ['إجمالي خصومات البنود', -2500],
+    ['إجمالي البنود بعد الخصم', 16300000],
+    ['نسبة إشراف المكتب (10%)', 1630000],
+    ['الإجمالي قبل خصم التسوية', 17930000],
+    ['خصم تسوية الحساب', -5000],
+    ['الإجمالي النهائي', 17925000],
+    ['المحصَّل', 17925000],
+    ['صافي المستحق', 0],
+  ]);
+  const text = statementText(st);
+  assert.match(text, /خصم تسوية الحساب: -50\.00 ج\.م/);
+  assert.match(text, /صافي المستحق: 0\.00 ج\.م/);
+  // صفر يخفي سطري التسوية، وأكبر من المستحق أو سالب يُرفض.
+  const zero = buildClientStatement({ name: 'شقة' }, finalStatementSummary(txs, 1000, 0), { draft: true, transactions: txs });
+  assert.ok(!zero.rows.some(([k]) => k.includes('تسوية')));
+  assert.throws(() => finalStatementSummary(txs, 1000, 5001), /أكبر من صافي المستحق/);
+  assert.throws(() => finalStatementSummary(txs, 1000, -1), /خصم تسوية/);
+  assert.throws(() => finalStatementSummary(txs, 1000, 10.5), /خصم تسوية/);
 });

@@ -140,8 +140,11 @@ test('الكشف النهائي: النسبة تُضاف على الإجمالي
   assert.equal(fin.totalAfterProfit, 1100000);
   assert.equal(fin.netDue, 700000);
   assert.throws(() => finalStatementSummary(txs, null), /نسبة/);
-  const closed = await repo.approveStatement('p1', 'final', true, 1000);
-  assert.equal(closed.summary.totalAfterProfit, 1100000);
+  const closed = await repo.approveStatement('p1', 'final', true, 1000, 5000);
+  assert.equal(closed.summary.settlementDiscount, 5000);
+  assert.equal(closed.summary.totalBeforeSettlement, 1100000);
+  assert.equal(closed.summary.totalAfterProfit, 1095000);
+  assert.equal(closed.summary.netDue, 695000);
   assert.equal(closed.summary.profit.percentBp, 1000);
   assert.equal(closed.lines.find((l) => l.id === 't1').itemName, 'الألوميتال');
 });
@@ -161,4 +164,17 @@ test('الخصم يدخل حساب المشروع وحساب الطرف بالص
   assert.equal(fin.totalAfterProfit, 10120000);
   await assert.rejects(() => repo.put('transactions',
     tx({ id: 'bad', type: 'material', grossAmount: 1000, discount: 100, amount: 1000 })), /الصافي/);
+});
+
+test('حذف بوابة فاضية، وحماية بوابة فيها حركات أو تفاصيل', async () => {
+  const { repo, backups } = await mk();
+  const wrong = await repo.put('items', { name: 'الوميتاال', order: 99, archived: false });
+  await assert.rejects(() => repo.deleteEmptyItem(wrong.id, false), /تأكيد/);
+  await repo.deleteEmptyItem(wrong.id, true);
+  assert.equal(await repo.get('items', wrong.id), undefined);
+  assert.ok(backups.length > 0);
+  await repo.put('transactions', tx({ id: 't9', type: 'material', itemId: 'item-1', amount: 1000,
+    details: [{ desc: 'قطاع', qty: 2, unitPrice: 500, amount: 1000 }] }));
+  await assert.rejects(() => repo.deleteEmptyItem('item-1', true), /لا يمكن حذف.*1 حركة.*بتفاصيل/);
+  assert.ok(await repo.get('items', 'item-1'));
 });

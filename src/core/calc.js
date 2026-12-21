@@ -80,28 +80,43 @@ export function reclassify(tx, newItemId) {
 }
 
 // الكشف النهائي فقط: نسبة إشراف المكتب يحددها المستخدم عند القفل وتُضاف على
-// إجمالي التكلفة، أو يخليها صفر فلا إضافة. لا تظهر النسبة نفسها للعميل.
-export function finalStatementSummary(transactions, profitPercentBp) {
+// صافي البنود بعد خصوماتها، أو يخليها صفر فلا إضافة، وتظهر للعميل بمبلغها.
+// خصم تسوية الحساب مبلغ اختياري يتنازل عنه المكتب في آخر الحساب (فكة أو مبلغ
+// صغير لتسوية صافي المستحق): يُخصم بعد نسبة الإشراف، ويظهر للعميل بالسالب،
+// وصفره يخفي سطوره. لا يتجاوز صافي المستحق قبل التسوية حتى لا يصير المستحق
+// سالبًا، ولا يغيّر تكلفة البنود ولا أساس نسبة الإشراف.
+export function finalStatementSummary(transactions, profitPercentBp, settlementDiscount = 0) {
   if (!Number.isInteger(profitPercentBp) || profitPercentBp < 0 || profitPercentBp > 10000) {
     throw new Error('أدخل نسبة إشراف المكتب بين 0 و 100');
   }
+  if (!Number.isInteger(settlementDiscount) || settlementDiscount < 0) {
+    throw new Error('أدخل خصم تسوية الحساب مبلغًا صحيحًا أو صفر');
+  }
   const base = projectSummary(transactions, null);
   const profitAmount = Math.round((base.cost * profitPercentBp) / 10000);
-  const totalAfterProfit = base.cost + profitAmount;
+  const totalBeforeSettlement = base.cost + profitAmount;
+  const netDueBeforeSettlement = totalBeforeSettlement - base.collected;
+  if (settlementDiscount > Math.max(0, netDueBeforeSettlement)) {
+    throw new Error('خصم تسوية الحساب أكبر من صافي المستحق قبل التسوية');
+  }
+  const totalAfterProfit = totalBeforeSettlement - settlementDiscount;
   return {
     cost: base.cost,
     discountTotal: base.discountTotal,
     profit: { percentBp: profitPercentBp, amount: profitAmount },
+    totalBeforeSettlement,
+    settlementDiscount,
     totalAfterProfit,
     collected: base.collected,
+    netDueBeforeSettlement,
     netDue: totalAfterProfit - base.collected,
   };
 }
 
 // لقطة كشف معتمد: نسخة ثابتة من الأرقام وقت الاعتماد.
-export function buildStatementSnapshot({ project, transactions, items = [], feeSetting, kind, revision, now, profitPercentBp }) {
+export function buildStatementSnapshot({ project, transactions, items = [], feeSetting, kind, revision, now, profitPercentBp, settlementDiscount = 0 }) {
   const summary = kind === 'final'
-    ? finalStatementSummary(transactions, profitPercentBp)
+    ? finalStatementSummary(transactions, profitPercentBp, settlementDiscount)
     : projectSummary(transactions, feeSetting);
   const itemName = Object.fromEntries((items || []).map((item) => [item.id, item.name]));
   return {

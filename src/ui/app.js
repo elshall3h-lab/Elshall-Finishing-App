@@ -130,7 +130,7 @@ function statementPaper(st) {
       st.address && row('العنوان', st.address, 'val'),
       row('التاريخ', st.date, 'val'),
       ...(st.groups || []).map(detailTable),
-      ...st.rows.map(([k, v]) => row(k, money(v), (k === 'المحصَّل' || k === 'إجمالي الخصومات') ? 'pos' : (k === 'الإجمالي النهائي' || k === 'صافي المستحق' ? 'big' : ''))),
+      ...st.rows.map(([k, v]) => row(k, money(v), (k === 'المحصَّل' || k === 'إجمالي خصومات البنود' || k === 'خصم تسوية الحساب') ? 'pos' : (k === 'الإجمالي النهائي' || k === 'صافي المستحق' ? 'big' : ''))),
       h('div', { class: 'paper-foot' }, 'شكراً لتعاملكم معنا')));
 }
 
@@ -805,26 +805,42 @@ route(/^\/statement-preview\/(.+)$/, async (m) => {
   const closed = statements.filter((x) => x.projectId === id && x.kind === 'final')
     .sort((a, b) => b.revision - a.revision)[0];
   const pctIn = h('input', { inputmode: 'decimal', placeholder: '10', value: '', 'aria-label': 'نسبة إشراف المكتب للبروفة' });
+  const settleIn = h('input', { inputmode: 'decimal', placeholder: '0', value: '', 'aria-label': 'خصم تسوية الحساب للبروفة بالجنيه' });
   const pctBp = () => {
     const raw = String(pctIn.value || '').trim();
     if (raw === '') return 0;
     const n = Number(raw.replace(/[٠-٩]/g, (d) => '٠١٢٣٤٥٦٧٨٩'.indexOf(d)).replace('٫', '.'));
     return Number.isFinite(n) ? Math.round(n * 100) : null;
   };
+  const settlePiasters = () => {
+    const raw = String(settleIn.value || '').trim();
+    if (raw === '') return 0;
+    try {
+      const v = toPiasters(raw);
+      return v >= 0 ? v : null;
+    } catch { return null; }
+  };
   const previewStatement = () => {
     if (closed) return buildClientStatement(p, closed.summary, { revision: closed.revision, date: closed.approvedAt.slice(0, 10), transactions: closed.lines || txs, items });
     const bp = pctBp();
     if (bp == null || bp < 0 || bp > 10000) throw new Error('أدخل نسبة إشراف المكتب بين 0 و 100، أو اتركها فارغة');
-    return buildClientStatement(p, finalStatementSummary(txs, bp), { draft: true, transactions: txs, items });
+    const settle = settlePiasters();
+    if (settle == null) throw new Error('أدخل خصم تسوية الحساب مبلغًا صحيحًا أو اتركه فارغًا');
+    return buildClientStatement(p, finalStatementSummary(txs, bp, settle), { draft: true, transactions: txs, items });
   };
   const paperBox = h('div');
+  const settleMsg = h('div', { class: 'preview-settle-msg', role: 'alert' });
   const drawPaper = () => {
     let st;
-    try { st = previewStatement(); }
-    catch { st = buildClientStatement(p, finalStatementSummary(txs, 0), { draft: true, transactions: txs, items }); }
+    try { st = previewStatement(); settleMsg.textContent = ''; }
+    catch (e) {
+      settleMsg.textContent = e.message || '';
+      st = buildClientStatement(p, finalStatementSummary(txs, 0), { draft: true, transactions: txs, items });
+    }
     paperBox.replaceChildren(statementPaper(st));
   };
   pctIn.addEventListener('input', drawPaper);
+  settleIn.addEventListener('input', drawPaper);
   const fileName = () => `${closed ? 'الكشف-النهائي' : 'بروفـة-الكشف'}-${p.name}.pdf`;
   // مفاتيح ذكية صغيرة أنيقة بأيقوناتنا الثلاثية الأصلية، بلا أزرار ضخمة ملونة.
   const downloadBtn = shareKey('pdf', 'تنزيل', 'PDF', 'تنزيل PDF البروفة');
@@ -840,9 +856,16 @@ route(/^\/statement-preview\/(.+)$/, async (m) => {
     h('div', { class: 'preview-tools-head' },
       h('span', { class: 'preview-tools-title' }, 'أدوات الكشف'),
       h('span', { class: 'preview-chip' }, closed ? `نسخة مقفولة ${closed.revision}` : 'بروفـة قبل القفل')),
-    ...(closed ? [] : [h('div', { class: 'preview-pct' },
-      h('label', { class: 'preview-pct-label' }, 'نسبة إشراف المكتب %'),
-      h('div', { class: 'preview-pct-box' }, pctIn, h('span', { class: 'preview-pct-sign' }, '%')))]),
+    ...(closed ? [] : [
+      h('div', { class: 'preview-pct' },
+        h('label', { class: 'preview-pct-label' }, 'نسبة إشراف المكتب %'),
+        h('div', { class: 'preview-pct-box' }, pctIn, h('span', { class: 'preview-pct-sign' }, '%'))),
+      h('div', { class: 'preview-pct' },
+        h('label', { class: 'preview-pct-label' }, 'خصم تسوية الحساب',
+          h('small', {}, 'فكة أو مبلغ صغير لتسوية المستحق')),
+        h('div', { class: 'preview-pct-box' }, settleIn, h('span', { class: 'preview-pct-sign preview-settle-sign' }, 'ج.م'))),
+      settleMsg,
+    ]),
     h('div', { class: 'share-keys preview-keys' }, downloadBtn, shareBtn, waBtn));
   const v = h('div', { class: 'preview-screen' },
     tools,
@@ -866,50 +889,82 @@ route(/^\/final\/(.+)$/, async (m) => {
     .sort((a, b) => b.revision - a.revision)[0];
   const v = h('div');
   const pctIn = h('input', { inputmode: 'decimal', placeholder: '10', value: '' });
+  const settleIn = h('input', { inputmode: 'decimal', placeholder: '0', value: '', 'aria-label': 'خصم تسوية الحساب بالجنيه' });
   const rows = h('div', { class: 'card' });
   const pctBp = () => {
     const n = Number(String(pctIn.value || '').replace(/[٠-٩]/g, (d) => '٠١٢٣٤٥٦٧٨٩'.indexOf(d)).replace('٫', '.'));
     return pctIn.value.trim() !== '' && Number.isFinite(n) ? Math.round(n * 100) : null;
   };
+  const settlePiasters = () => {
+    const raw = String(settleIn.value || '').trim();
+    if (raw === '') return 0;
+    try {
+      const v = toPiasters(raw);
+      return v >= 0 ? v : null;
+    } catch { return null; }
+  };
   function drawRows() {
     const bp = pctBp();
+    const settle = settlePiasters();
     let sum;
-    try { sum = finalStatementSummary(txs, bp ?? 0); } catch { sum = finalStatementSummary(txs, 0); }
+    let settleError = '';
+    try { sum = finalStatementSummary(txs, bp ?? 0, settle ?? 0); }
+    catch (e) { settleError = e.message || ''; sum = finalStatementSummary(txs, bp ?? 0); }
+    const showSettle = bp != null && sum.settlementDiscount > 0;
     rows.replaceChildren(
       h('div', { class: 'row' }, h('span', { class: 'k' }, 'إجمالي التكلفة'), h('span', { class: 'num' }, money(sum.cost))),
       // صفر يعني لا إضافة ولا سطر لنسبة إشراف المكتب.
-      ...(bp === 0 ? [] : [h('div', { class: 'row' }, h('span', { class: 'k' }, 'الإجمالي بعد نسبة إشراف المكتب'), h('span', { class: 'num big' }, money(bp == null ? sum.cost : sum.totalAfterProfit)))]),
+      ...(bp === 0 || bp == null ? [] : [h('div', { class: 'row' }, h('span', { class: 'k' }, 'الإجمالي بعد نسبة إشراف المكتب'), h('span', { class: 'num big' }, money(sum.totalBeforeSettlement)))]),
+      ...(showSettle ? [
+        h('div', { class: 'row' }, h('span', { class: 'k' }, 'خصم تسوية الحساب'), h('span', { class: 'num pos' }, money(-sum.settlementDiscount))),
+        h('div', { class: 'row' }, h('span', { class: 'k' }, 'الإجمالي النهائي'), h('span', { class: 'num big' }, money(sum.totalAfterProfit))),
+      ] : []),
+      ...(settleError && settleIn.value.trim() !== ''
+        ? [h('div', { class: 'preview-settle-msg', role: 'alert' }, settleError)] : []),
       h('div', { class: 'row' }, h('span', { class: 'k' }, 'المحصَّل من العميل'), h('span', { class: 'num pos' }, money(sum.collected))),
       h('div', { class: 'row' }, h('span', { class: 'k' }, 'صافي المستحق'), h('span', { class: 'num big' }, money(bp == null ? sum.cost - sum.collected : sum.netDue))),
     );
   }
   pctIn.addEventListener('input', () => { drawRows(); drawPreview(); });
+  settleIn.addEventListener('input', () => { drawRows(); drawPreview(); });
   const closeBtn = h('button', { class: 'btn pri' }, 'قفل الكشف النهائي واعتماده');
   closeBtn.addEventListener('click', () => guard(closeBtn, async () => {
     const bp = pctBp();
     if (bp == null || bp < 0 || bp > 10000) throw new Error('أدخل نسبة إشراف المكتب بين 0 و 100');
-    if (!confirm('قفل الكشف النهائي واعتماده بنسبة إشراف المكتب المدخلة؟ سيُحفظ كنسخة ثابتة.')) return;
-    await repo.approveStatement(id, 'final', true, bp);
+    const settle = settlePiasters();
+    if (settle == null) throw new Error('أدخل خصم تسوية الحساب مبلغًا صحيحًا أو اتركه فارغًا');
+    finalStatementSummary(txs, bp, settle); // يرفض خصمًا أكبر من صافي المستحق قبل القفل
+    if (!confirm(settle > 0
+      ? `قفل الكشف النهائي واعتماده بنسبة إشراف المكتب وخصم تسوية حساب ${money(settle)}؟ سيُحفظ كنسخة ثابتة.`
+      : 'قفل الكشف النهائي واعتماده بنسبة إشراف المكتب المدخلة؟ سيُحفظ كنسخة ثابتة.')) return;
+    await repo.approveStatement(id, 'final', true, bp, settle);
     toast('تم قفل الكشف النهائي');
     render();
   }));
-  v.append(field('نسبة إشراف المكتب %', pctIn), rows, closeBtn);
+  v.append(field('نسبة إشراف المكتب %', pctIn), field('خصم تسوية الحساب (ج.م)', settleIn), rows, closeBtn);
   drawRows();
   // طباعة ومشاركة كشف العميل المفصّل بالبنود والخصومات، بلا أرباح ولا أسماء موردين.
   const clientStatement = () => {
     const bp = pctBp();
-    if (closed && bp == null) return buildClientStatement(p, closed.summary, { revision: closed.revision, date: closed.approvedAt.slice(0, 10), transactions: closed.lines || txs, items });
+    const settle = settlePiasters();
+    if (closed && bp == null && settleIn.value.trim() === '') return buildClientStatement(p, closed.summary, { revision: closed.revision, date: closed.approvedAt.slice(0, 10), transactions: closed.lines || txs, items });
     if (bp == null || bp < 0 || bp > 10000) throw new Error('اكتب نسبة إشراف المكتب أولًا (أو صفر)، أو اقفل الكشف ثم اطبعه');
-    return buildClientStatement(p, finalStatementSummary(txs, bp), { draft: true, transactions: txs, items });
+    if (settle == null) throw new Error('أدخل خصم تسوية الحساب مبلغًا صحيحًا أو اتركه فارغًا');
+    return buildClientStatement(p, finalStatementSummary(txs, bp, settle), { draft: true, transactions: txs, items });
   };
   // بروفة الكشف لحظيًا أثناء كتابة نسبة إشراف المكتب، قبل القفل أو الطباعة.
   const previewBox = h('div');
   function drawPreview() {
     const bp = pctBp();
+    const settle = settlePiasters();
     let st;
-    if (closed && bp == null) st = buildClientStatement(p, closed.summary, { revision: closed.revision, date: closed.approvedAt.slice(0, 10), transactions: closed.lines || txs, items });
-    else if (bp != null && bp >= 0 && bp <= 10000) st = buildClientStatement(p, finalStatementSummary(txs, bp), { draft: true, transactions: txs, items });
-    else st = buildClientStatement(p, finalStatementSummary(txs, 0), { draft: true, transactions: txs, items });
+    try {
+      if (closed && bp == null && settleIn.value.trim() === '') st = buildClientStatement(p, closed.summary, { revision: closed.revision, date: closed.approvedAt.slice(0, 10), transactions: closed.lines || txs, items });
+      else if (bp != null && bp >= 0 && bp <= 10000 && settle != null) st = buildClientStatement(p, finalStatementSummary(txs, bp, settle), { draft: true, transactions: txs, items });
+      else st = buildClientStatement(p, finalStatementSummary(txs, 0), { draft: true, transactions: txs, items });
+    } catch {
+      st = buildClientStatement(p, finalStatementSummary(txs, bp ?? 0), { draft: true, transactions: txs, items });
+    }
     previewBox.replaceChildren(h('h2', {}, '👁️ بروفة الكشف كما سيظهر للعميل'), statementPaper(st));
   }
   const sharePdf = async (viaWhatsApp) => {
@@ -950,6 +1005,9 @@ route(/^\/final\/(.+)$/, async (m) => {
         h('div', { class: 'row' }, h('span', { class: 'k' }, 'تاريخ القفل'), h('span', {}, new Date(closed.approvedAt).toLocaleString('ar-EG-u-nu-latn'))),
         ...((sm.profit?.percentBp ?? 0) > 0
           ? [h('div', { class: 'row' }, h('span', { class: 'k' }, 'نسبة إشراف المكتب'), h('span', { class: 'num' }, `${sm.profit.percentBp / 100}%`))]
+          : []),
+        ...((sm.settlementDiscount ?? 0) > 0
+          ? [h('div', { class: 'row' }, h('span', { class: 'k' }, 'خصم تسوية الحساب'), h('span', { class: 'num pos' }, money(-sm.settlementDiscount)))]
           : []),
         h('div', { class: 'row' }, h('span', { class: 'k' }, 'الإجمالي النهائي'), h('span', { class: 'num big' }, money(sm.totalAfterProfit ?? sm.clientTotal))),
         h('div', { class: 'row' }, h('span', { class: 'k' }, 'المحصَّل من العميل'), h('span', { class: 'num pos' }, money(sm.collected))),

@@ -129,7 +129,7 @@ export class Repo {
   }
 
   // اعتماد كشف: يثبّت لقطة بالأرقام، والنسخة الجديدة تأخذ رقم تعديل أعلى.
-  async approveStatement(projectId, kind, confirmed, profitPercentBp) {
+  async approveStatement(projectId, kind, confirmed, profitPercentBp, settlementDiscount = 0) {
     if (!confirmed) throw new Error('يلزم تأكيد المستخدم قبل الاعتماد');
     const project = await this.a.get('projects', projectId);
     if (!project) throw new Error('المشروع غير موجود');
@@ -139,7 +139,7 @@ export class Repo {
     const prev = (await this.a.list('statements')).filter((s) => s.projectId === projectId && s.kind === kind);
     const revision = prev.reduce((m, s) => Math.max(m, s.revision), 0) + 1;
     await this.backup('before-approve');
-    const snap = buildStatementSnapshot({ project, transactions: txs, items, feeSetting: fee, kind, revision, now: this.now(), profitPercentBp });
+    const snap = buildStatementSnapshot({ project, transactions: txs, items, feeSetting: fee, kind, revision, now: this.now(), profitPercentBp, settlementDiscount });
     const rec = { id: `${projectId}:${kind}:${revision}`, ...snap };
     await this.a.put('statements', rec);
     await this._audit('statements', rec.id, 'approve', null, { revision, summary: snap.summary });

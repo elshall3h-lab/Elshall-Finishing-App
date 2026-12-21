@@ -5,7 +5,8 @@
 // وإجمالي البنود بعد الخصم — بقرار محمد 21 ديسمبر 2026: الخصومات تظهر
 // للعميل في الكشف. لو مفيش خصم تختفي سطوره كلها. نسبة إشراف المكتب
 // تظهر بمبلغها لأنها تُضاف عليه، وتختفي لو صفر، وتُحسب على الصافي.
-// لا أرباح ولا أسماء موردين في الكشف.
+// خصم تسوية الحساب بعد نسبة الإشراف يظهر بالسالب قبل الإجمالي النهائي،
+// وصفره يخفي سطريه. لا أرباح ولا أسماء موردين في الكشف.
 import { formatEGP } from '../core/money.js';
 import { TX_TYPES } from '../core/schema.js';
 import { txGross, txDiscount } from '../core/calc.js';
@@ -72,6 +73,8 @@ export function buildClientStatement(project, summary, {
   const supervisionPercentBp = summary.profit?.percentBp ?? 0;
   const supervisionAmount = summary.profit?.amount ?? Math.max(0, total - itemsTotal);
   const collected = summary.collected ?? 0;
+  const settlementDiscount = summary.settlementDiscount ?? 0;
+  const totalBeforeSettlement = summary.totalBeforeSettlement ?? (total + settlementDiscount);
   const itemById = new Map((items || []).map((item) => [item.id, item]));
   const groupsByKey = new Map();
   const flatRows = [];
@@ -144,19 +147,28 @@ export function buildClientStatement(project, summary, {
     discountTotal,
     supervisionPercentBp,
     supervisionAmount,
+    settlementDiscount,
+    totalBeforeSettlement,
     rows: [
       // الخصومات تظهر للعميل: قبل الخصم، ثم إجمالي الخصومات بالسالب،
       // ثم بعد الخصم. لو مفيش خصم يبقى سطر «إجمالي البنود» وحده كما كان.
       ...(discountTotal > 0
         ? [
           ['إجمالي البنود قبل الخصم', grossItemsTotal],
-          ['إجمالي الخصومات', -discountTotal],
+          ['إجمالي خصومات البنود', -discountTotal],
           ['إجمالي البنود بعد الخصم', itemsTotal],
         ]
         : [['إجمالي البنود', itemsTotal]]),
       // نسبة إشراف المكتب تظهر للعميل بمبلغها لأنها تُضاف عليه، وتختفي لو صفر.
       ...(supervisionPercentBp > 0
         ? [[`نسبة إشراف المكتب (${supervisionPercentBp / 100}%)`, supervisionAmount]]
+        : []),
+      // خصم التسوية واضح للعميل: الإجمالي قبله، ثم الخصم بالسالب، ثم النهائي.
+      ...(settlementDiscount > 0
+        ? [
+          ['الإجمالي قبل خصم التسوية', totalBeforeSettlement],
+          ['خصم تسوية الحساب', -settlementDiscount],
+        ]
         : []),
       ['الإجمالي النهائي', total],
       ['المحصَّل', collected],
@@ -265,8 +277,8 @@ export async function statementPdfBlob(st) {
   // فارغة، والمحصَّل لا ينفصل عن صافي المستحق.
   blocks.push({ kind: 'spacer', height: 16 });
   for (const [label, value] of st.rows) {
-    blocks.push({ kind: 'totalRow', label, value, height: 80,
-      keepWithNext: label === 'المحصَّل' ? 90 : 0 });
+    blocks.push({ kind: 'totalRow', label, value, height: 74,
+      keepWithNext: label === 'المحصَّل' ? 74 : 0 });
   }
 
   const measureCanvas = document.createElement('canvas');
@@ -376,10 +388,10 @@ export async function statementPdfBlob(st) {
         const { label, value } = block;
         const big = label === 'الإجمالي النهائي' || label === 'صافي المستحق';
         x.font = `700 ${big ? 46 : 38}px Cairo, Tahoma, sans-serif`;
-        x.fillStyle = '#6b6250'; x.textAlign = 'right'; x.fillText(label, W - M, y + 46);
-        x.fillStyle = (label === 'المحصَّل' || label === 'إجمالي الخصومات') ? '#0e7a3c' : '#1c1f24';
-        x.textAlign = 'left'; x.fillText(formatEGP(value), M, y + 46);
-        rule(y + 66);
+        x.fillStyle = '#6b6250'; x.textAlign = 'right'; x.fillText(label, W - M, y + 44);
+        x.fillStyle = (label === 'المحصَّل' || label === 'إجمالي خصومات البنود' || label === 'خصم تسوية الحساب') ? '#0e7a3c' : '#1c1f24';
+        x.textAlign = 'left'; x.fillText(formatEGP(value), M, y + 44);
+        rule(y + 62);
         y += block.height;
       }
     }
