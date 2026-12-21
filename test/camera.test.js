@@ -113,10 +113,10 @@ test('مثبت التحديد: يتبع الورقة بهدوء لما تتحر�
     r = s.push(quad(100 + 15 * i, 100 + 8 * i), 1000, 1400);
     const x = r.corners.topLeft.x;
     assert.ok(x >= prev - 0.001, 'المعروض رجع لورا عكس حركة الورقة');
-    assert.ok(x - prev <= diag * 0.018 + 0.001, 'خطوة المعروض أكبر من الحد الهادئ');
+    assert.ok(x - prev <= diag * 0.024 + 0.001, 'خطوة المعروض أكبر من الحد الهادئ');
     prev = x;
   }
-  assert.ok(prev > 170, `المعروض ما تبعش الورقة كفاية: ${prev}`);
+  assert.ok(prev > 200, `المعروض ما تبعش الورقة كفاية بتنبؤ السرعة: ${prev}`);
   // الورقة تقف: المعروض يكمل ضبط نفسه لحد ما يوصل لحوافها
   for (let i = 0; i < 10; i++) r = s.push(quad(250, 180), 1000, 1400);
   assert.ok(Math.abs(r.corners.topLeft.x - 250) < 10, `ما ضبطش نفسه: ${r.corners.topLeft.x}`);
@@ -184,4 +184,32 @@ test('مثبت التحديد: ثقة منخفضة وشكل غير معقول ل
   const concave = { topLeft: { x: 100, y: 100 }, topRight: { x: 900, y: 100 },
     bottomRight: { x: 500, y: 500 }, bottomLeft: { x: 100, y: 1200 } };
   assert.equal(isPlausibleQuad(concave, 1000, 1400), false);
+});
+
+test('مثبت التحديد: اكتساب سريع بثلاثة متفقة واثقة، ومبدئي قبلها', () => {
+  const s = createCornerStabilizer();
+  let r = s.push(quad(100, 100), 1000, 1400, 0.9);
+  assert.equal(r.stable, false); assert.equal(r.tentative, null);
+  r = s.push(quad(103, 99), 1000, 1400, 0.9);
+  assert.equal(r.stable, false);
+  r = s.push(quad(99, 102), 1000, 1400, 0.9);
+  assert.equal(r.stable, true, 'ثلاثة متفقة واثقة تثبّت فورًا');
+  // بثقة متوسطة: مبدئي ظاهر بعد 3، وثبات عند الرابعة
+  const s2 = createCornerStabilizer();
+  s2.push(quad(100, 100), 1000, 1400, 0.65);
+  s2.push(quad(104, 100), 1000, 1400, 0.65);
+  const t3 = s2.push(quad(98, 101), 1000, 1400, 0.65);
+  assert.equal(t3.stable, false);
+  assert.ok(t3.tentative && Math.abs(t3.tentative.topLeft.x - 100) < 6, 'مبدئي للعرض فقط');
+  assert.equal(t3.corners, null, 'المبدئي لا يدخل الالتقاط');
+  assert.equal(s2.push(quad(101, 100), 1000, 1400, 0.65).stable, true);
+});
+
+test('مثبت التحديد: التناوب لا يعرض حتى مبدئيًا', () => {
+  const s = createCornerStabilizer();
+  for (let i = 0; i < 10; i++) {
+    const r = s.push(i % 2 ? quad(50, 50, 400, 500) : quad(300, 400, 500, 700), 1000, 1400, 0.9);
+    assert.equal(r.stable, false);
+    assert.equal(r.tentative, null, `تناوب ${i}`);
+  }
 });

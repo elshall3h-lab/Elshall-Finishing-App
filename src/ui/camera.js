@@ -109,10 +109,10 @@ export function isPlausibleQuad(corners, width, height) {
 // يفك التحديد للإطار
 // الإرشادي الثابت. ثقة أقل من 0.6 وشكل غير معقول هندسيًا لا يدخلان.
 export function createCornerStabilizer({
-  requiredCluster = 4, historySize = 5, clusterRatio = 0.03,
-  nearLockedRatio = 0.04, relockCluster = 5, maxMisses = 8,
-  minConfidence = 0.6, deadbandRatio = 0.004,
-  followAlpha = 0.5, maxStepRatio = 0.018, trackStepRatio = 0.045,
+  requiredCluster = 4, historySize = 5, clusterRatio = 0.035,
+  nearLockedRatio = 0.045, relockCluster = 5, maxMisses = 8,
+  minConfidence = 0.55, deadbandRatio = 0.003,
+  followAlpha = 0.6, maxStepRatio = 0.024, trackStepRatio = 0.05,
 } = {}) {
   let locked = null;      // الشكل المعروض فعلًا (يتبع الورقة بهدوء)
   let history = [];       // آخر تحديدات أثناء البحث
@@ -140,8 +140,17 @@ export function createCornerStabilizer({
     }
     return best;
   };
-  const out = (extra = {}) => ({
+  // تحديد مبدئي للعرض فقط: آخر 3 تحديدات متتالية متفقة — التناوب بين
+  // شكلين لا يعرض شيئًا، والتقاط الفاتورة لا يستخدم المبدئي أبدًا.
+  const tentativeOf = (diagonal) => {
+    if (locked || history.length < 3) return null;
+    const last3 = history.slice(-3);
+    const ok = last3.every((c) => maxShift(c, last3[1], diagonal) <= 0.05);
+    return ok ? medianOf(last3) : null;
+  };
+  const out = (diagonal, extra = {}) => ({
     stable: !!locked, corners: locked && clone(locked),
+    tentative: tentativeOf(diagonal),
     streak: locked ? requiredCluster : history.length, misses, ...extra,
   });
   return {
@@ -153,7 +162,7 @@ export function createCornerStabilizer({
         misses++;
         if (locked && misses >= maxMisses) { locked = null; moveHistory = []; trackHistory = []; lastAccepted = null; }
         if (!locked && misses >= 3) history = [];
-        return out();
+        return out(diagonal);
       }
       misses = 0;
       if (locked) {
@@ -164,17 +173,49 @@ export function createCornerStabilizer({
           moveHistory = [];
           lastAccepted = clone(found);
           trackHistory = [...trackHistory, clone(found)].slice(-historySize);
-          const target = meanOf(trackHistory);
+          // الهدف: متوسط آخر 5 (يبتلع اهتزاز الكاشف المتناوب) + تعويض
+          // تأخر المتوسط بتنبؤ سرعة الورقة من آخر تحديدين مقابل اللي
+          // قبلهم — فيتبع المعروض الورقة المتحركة بلا تأخر وبلا قفز،
+          // والاهتزاز المتناوب سرعته صفر فلا يحرّكه.
+          const base = meanOf(trackHistory);
+          let target = base;
+          if (trackHistory.length >= 4) {
+            // تنبؤ السرعة فقط لو خطوات كل زاوية متفقة الاتجاه (حركة
+            // ورقة حقيقية) — الاهتزاز المتناوب خطواته متعاكسة فسرعته
+            // صفر ولا يضخّم الحركة. التعويض بسقف 1.2% من القطر.
+            const recent = meanOf(trackHistory.slice(-2));
+            const before = meanOf(trackHistory.slice(-4, -2));
+            const cap = diagonal * 0.012;
+            target = Object.fromEntries(CORNER_KEYS.map((k) => {
+              const steps = [];
+              for (let i = 1; i < trackHistory.length; i++) {
+                steps.push({
+                  x: trackHistory[i][k].x - trackHistory[i - 1][k].x,
+                  y: trackHistory[i][k].y - trackHistory[i - 1][k].y,
+                });
+              }
+              const consistent = (axis) => {
+                const big = steps.filter((st) => Math.abs(st[axis]) >= 3);
+                return big.length >= 3 &&
+                  (big.every((st) => st[axis] > 0) || big.every((st) => st[axis] < 0));
+              };
+              const vx = consistent('x') ? clamp(recent[k].x - before[k].x, -cap, cap) : 0;
+              const vy = consistent('y') ? clamp(recent[k].y - before[k].y, -cap, cap) : 0;
+              return [k, { x: base[k].x + vx, y: base[k].y + vy }];
+            }));
+          }
           const shift = maxShift(target, locked, diagonal);
-          if (shift <= deadbandRatio) return out(); // اهتزاز صغير: لا حركة
-          const factor = Math.min(followAlpha, maxStepRatio / shift);
+          if (shift <= deadbandRatio) return out(diagonal); // اهتزاز صغير: لا حركة
+          // إزاحة صغيرة = اهتزاز غالبًا فاستجابة أهدأ، وكبيرة = حركة ورقة
+          const alpha = shift < 0.01 ? 0.35 : followAlpha;
+          const factor = Math.min(alpha, maxStepRatio / shift);
           for (const k of CORNER_KEYS) {
             locked[k] = {
               x: locked[k].x + (target[k].x - locked[k].x) * factor,
               y: locked[k].y + (target[k].y - locked[k].y) * factor,
             };
           }
-          return out({ tracking: true });
+          return out(diagonal, { tracking: true });
         }
         moveHistory = [...moveHistory, clone(found)].slice(-6);
         const cluster = bestCluster(moveHistory, diagonal);
@@ -183,20 +224,26 @@ export function createCornerStabilizer({
           trackHistory = cluster.map(clone);
           lastAccepted = clone(found);
           moveHistory = [];
-          return out({ relocked: true });
+          return out(diagonal, { relocked: true });
         }
-        return out({ rejected: true });
+        return out(diagonal, { rejected: true });
       }
       history = [...history, clone(found)].slice(-historySize);
       const cluster = bestCluster(history, diagonal);
-      if (cluster.length >= requiredCluster) {
-        locked = medianOf(cluster);
-        trackHistory = cluster.map(clone);
+      // اكتساب سريع: 3 متتالية متفقة جدًا وبثقة عالية تثبّت فورًا،
+      // وإلا نصاب 4 من 5 كالمعتاد — التناوب لا يكمل أيًّا منهما.
+      const last3 = history.slice(-3);
+      const fastLock = last3.length === 3 && (confidence ?? 0) >= 0.75 &&
+        last3.every((c) => maxShift(c, last3[1], diagonal) <= 0.025);
+      if (cluster.length >= requiredCluster || fastLock) {
+        const seed = fastLock && cluster.length < requiredCluster ? last3 : cluster;
+        locked = medianOf(seed);
+        trackHistory = seed.map(clone);
         lastAccepted = clone(found);
         history = [];
-        return out({ streak: cluster.length });
+        return out(diagonal, { streak: seed.length });
       }
-      return out({ streak: cluster.length });
+      return out(diagonal, { streak: cluster.length });
     },
     reset() { locked = null; history = []; moveHistory = []; trackHistory = []; lastAccepted = null; misses = 0; },
   };
@@ -313,6 +360,37 @@ const button = (cls, text, onClick) => {
   return b;
 };
 
+// كشف الحواف بتمريرتين: أساسية، وإنقاذ بعتبات Canny منخفضة عند فشلها
+// فقط (انظر detectRaw داخل الكاميرا). مُصدَّرة للاختبار والقياس المحلي.
+export async function detectDocumentCorners(mod, source, width, height,
+  { maxProcessingDimension = 900 } = {}) {
+  if (!mod?.scanDocument) return null;
+  const attempt = async (extra) => {
+    try {
+      const result = await mod.scanDocument(source, {
+        mode: 'detect', detector: 'classical',
+        maxProcessingDimension, minDetectionConfidence: 0, ...extra,
+      });
+      if (result?.corners) {
+        const corners = normalizeCorners(result.corners, width, height);
+        if (isPlausibleQuad(corners, width, height)) {
+          return { corners, confidence: result.confidence ?? null, isValid: result.isValid ?? null };
+        }
+      }
+      return { corners: null, confidence: result?.confidence ?? null, isValid: result?.isValid ?? null };
+    } catch { return { corners: null, confidence: null, isValid: null }; }
+  };
+  const base = await attempt({});
+  if (base.corners && base.isValid !== false && (base.confidence ?? 0) >= 0.6) return base;
+  const rescue = await attempt({ lowThreshold: 15, highThreshold: 45 });
+  if (rescue.corners && rescue.isValid !== false && (rescue.confidence ?? 0) >= 0.6) {
+    return { ...rescue, rescued: true };
+  }
+  if (base.corners && base.isValid !== false) return base;
+  if (rescue.corners && rescue.isValid !== false) return rescue;
+  return null;
+}
+
 export async function openDocumentCamera({
   onSave,
   onSystemCamera,
@@ -398,24 +476,12 @@ export async function openDocumentCamera({
     return svg;
   }
 
-  async function detectRaw(source, width, height) {
+  async function detectRaw(source, width, height, opts) {
     const mod = scanic || await scanicPromise;
-    if (!mod) return null;
-    try {
-      const result = await mod.scanDocument(source, {
-        mode: 'detect', detector: 'classical',
-        maxProcessingDimension: 900, minDetectionConfidence: 0.6,
-      });
-      if (result?.success && result.corners) {
-        const corners = normalizeCorners(result.corners, width, height);
-        if (!isPlausibleQuad(corners, width, height)) return null;
-        return { corners, confidence: result.confidence ?? null };
-      }
-    } catch { /* نكمل يدويًا */ }
-    return null;
+    return detectDocumentCorners(mod, source, width, height, opts);
   }
-  async function detectOn(source, width, height) {
-    return (await detectRaw(source, width, height))?.corners || null;
+  async function detectOn(source, width, height, opts) {
+    return (await detectRaw(source, width, height, opts))?.corners || null;
   }
 
   async function showLive() {
@@ -440,6 +506,7 @@ export async function openDocumentCamera({
     const uploadBtn = button('cam-btn', 'رفع صورة', () => uploadIn.click());
     const systemBtn = button('cam-btn', 'كاميرا النظام', () => { close(); onSystemCamera?.(); });
     let liveCorners = null;
+    let tentativeCorners = null;
     let liveStabilizer = null;
     let liveDraw = null;
     let clearLiveDisplay = null;
@@ -458,6 +525,10 @@ export async function openDocumentCamera({
       });
       video.srcObject = stream;
       await video.play();
+      // تركيز مستمر إن دعمه الجهاز — حواف أحدّ وتحديد أثبت (تجاهل صامت)
+      try {
+        await stream.getVideoTracks()[0]?.applyConstraints({ advanced: [{ focusMode: 'continuous' }] });
+      } catch { /* غير مدعوم هنا */ }
       updateStatus('بنحدد الورقة… ثبّت إيدك');
       // شكل واحد ثابت يُحدَّث في مكانه — لا حذف وإعادة إنشاء كل مرة
       // (كان يرفّ ويعرض أشكالًا متحركة)، ولا شكل قبل ثبات التحديد:
@@ -469,17 +540,19 @@ export async function openDocumentCamera({
       let displayCorners = null;
       let animId = 0;
       let lastAnimTs = 0;
-      clearLiveDisplay = () => { displayCorners = null; };
+      clearLiveDisplay = () => { displayCorners = null; tentativeCorners = null; };
       const drawQuad = () => {
         if (!video.videoWidth) return;
         frame.style.setProperty('--cam-ratio', String(video.videoWidth / video.videoHeight));
         frame.style.aspectRatio = `${video.videoWidth} / ${video.videoHeight}`;
-        const points = displayCorners || defaultCorners(video.videoWidth, video.videoHeight, 0.06);
+        const points = displayCorners || tentativeCorners ||
+          defaultCorners(video.videoWidth, video.videoHeight, 0.06);
         if (!quadEl) { quadEl = quadSvg(points, video.videoWidth, video.videoHeight); frame.append(quadEl); }
         quadEl.setAttribute('viewBox', `0 0 ${video.videoWidth} ${video.videoHeight}`);
         quadEl.querySelector('polygon').setAttribute('points',
           CORNER_KEYS.map((k) => `${points[k].x},${points[k].y}`).join(' '));
         quadEl.classList.toggle('stable', !!liveCorners);
+        quadEl.classList.toggle('tentative', !liveCorners && !!tentativeCorners);
       };
       const animateQuad = (ts) => {
         animId = requestAnimationFrame(animateQuad);
@@ -517,8 +590,9 @@ export async function openDocumentCamera({
         if (!video.videoWidth || closed || detecting) return;
         detecting = true;
         try {
-          // الكشف على نسخة مصغرة: أسرع وأقل اهتزازًا من الإطار الكامل
-          const scale = Math.min(1, 720 / Math.max(video.videoWidth, video.videoHeight));
+          // الكشف على نسخة 900px (كانت 720 فتضيع دقة الزوايا عند
+          // التكبير للإطار الكامل) — واحد في المرة فلا تنافس
+          const scale = Math.min(1, 900 / Math.max(video.videoWidth, video.videoHeight));
           probe.width = Math.round(video.videoWidth * scale);
           probe.height = Math.round(video.videoHeight * scale);
           probe.getContext('2d').drawImage(video, 0, 0, probe.width, probe.height);
@@ -527,14 +601,22 @@ export async function openDocumentCamera({
           const found = foundSmall && Object.fromEntries(CORNER_KEYS.map((k) => [k, {
             x: foundSmall[k].x / scale, y: foundSmall[k].y / scale,
           }]));
-          const result = stabilizer.push(found, video.videoWidth, video.videoHeight, raw?.confidence ?? null);
+          const usable = raw && raw.isValid !== false ? found : null;
+          const result = stabilizer.push(usable, video.videoWidth, video.videoHeight, raw?.confidence ?? null);
           const wasStable = !!liveCorners;
           liveCorners = result.corners;
+          tentativeCorners = result.tentative && Object.fromEntries(CORNER_KEYS.map((k) => [k, {
+            x: result.tentative[k].x, y: result.tentative[k].y,
+          }]));
           drawQuad();
           if (result.stable && !wasStable) updateStatus('اتحددت الورقة — التقط الفاتورة');
           else if (!result.stable && wasStable) updateStatus('بنحدد الورقة… ثبّت إيدك');
+          else if (!result.stable && tentativeCorners) updateStatus('شايف الورقة — بنثبّت التحديد، ثبّت إيدك');
+          else if (!result.stable && result.misses >= 6) {
+            updateStatus('مش شايف حواف الورقة — قرّبها تملأ الإطار على خلفية مختلفة وزوّد الإضاءة');
+          }
         } finally { detecting = false; }
-      }, 300);
+      }, 250);
     } catch {
       status.textContent = 'الكاميرا الحية غير متاحة هنا — ارفع صورة أو استخدم كاميرا النظام';
       frame.replaceChildren(el('div', 'cam-empty', '📷'));
@@ -560,9 +642,17 @@ export async function openDocumentCamera({
     blurScore = measureBlur(canvas);
     corners = normalizeCorners(presetCorners || initialCorners, canvas.width, canvas.height);
     autoDetected = false;
-    if (!presetCorners && !initialCorners) {
-      const found = await detectOn(canvas, canvas.width, canvas.height);
-      if (found) { corners = found; autoDetected = true; }
+    if (!initialCorners) {
+      // إعادة كشف على الصورة الكاملة الملتقطة (أدق من معاينة 900px):
+      // تُعتمد إن اتفقت مع تحديد المعاينة، وإلا يبقى ما رآه محمد
+      const found = await detectOn(canvas, canvas.width, canvas.height,
+        { maxProcessingDimension: 1600 });
+      if (found) {
+        const diag = Math.hypot(canvas.width, canvas.height) || 1;
+        const shift = Math.max(...CORNER_KEYS.map((k) =>
+          Math.hypot(found[k].x - corners[k].x, found[k].y - corners[k].y))) / diag;
+        if (!presetCorners || shift <= 0.07) { corners = found; autoDetected = true; }
+      }
     }
     const verdict = sharpnessVerdict(blurScore);
     updateStatus(autoDetected ? `${verdict.label} · اتكشفت الحواف تلقائيًا، راجع الزوايا` : verdict.label);
@@ -637,7 +727,15 @@ export async function openDocumentCamera({
     });
     const retakeBtn = button('cam-btn', 'إعادة تصوير', () => showLive());
     const uploadBtn = button('cam-btn', 'رفع صورة أخرى', () => uploadIn.click());
-    actions.replaceChildren(applyBtn, retakeBtn, uploadBtn);
+    const redetectBtn = button('cam-btn', 'إعادة تحديد الحواف', async () => {
+      redetectBtn.disabled = true;
+      const found = await detectOn(canvas, canvas.width, canvas.height,
+        { maxProcessingDimension: 1600 });
+      redetectBtn.disabled = false;
+      if (found) { corners = found; autoDetected = true; redraw(); updateStatus('اتحددت الحواف — راجع الزوايا'); }
+      else updateStatus('ما لقيناش حواف واضحة — حرّك الزوايا بإيدك');
+    });
+    actions.replaceChildren(applyBtn, redetectBtn, retakeBtn, uploadBtn);
     if (verdict.level === 'blurry') {
       const overrideBtn = button('cam-btn warn', 'المتابعة رغم الضبابية', () => {
         blurOverride = true;
