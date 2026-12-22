@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildClientStatement, statementText, statementShareText } from '../src/ui/statement.js';
+import { buildClientStatement, statementText, statementShareText, collectStatementDocuments } from '../src/ui/statement.js';
 import { finalStatementSummary } from '../src/core/calc.js';
 
 test('كشف العميل بلا حركات ممررة: إجمالي البنود ونسبة إشراف المكتب والإجمالي النهائي', () => {
@@ -200,4 +200,23 @@ test('خصم تسوية الحساب يظهر للعميل بعد الإشراف
   assert.throws(() => finalStatementSummary(txs, 1000, 5001), /أكبر من صافي المستحق/);
   assert.throws(() => finalStatementSummary(txs, 1000, -1), /خصم تسوية/);
   assert.throws(() => finalStatementSummary(txs, 1000, 10.5), /خصم تسوية/);
+});
+
+test('مستندات الكشف: مرفقات حركات التكلفة فقط، بلا تكرار، والمصححة بدل الأصل', () => {
+  const txs = [
+    { id: 't2', type: 'supply_install', itemId: 'i1', description: 'ألوميتال', date: '2026-12-20', attachmentIds: ['a-pdf'] },
+    { id: 't1', type: 'supply_install', itemId: 'i1', description: 'ألوميتال', date: '2026-12-19', attachmentId: 'a-orig', attachmentIds: ['a-orig', 'a-corr'] },
+    { id: 't3', type: 'client_collection', date: '2026-12-20', attachmentIds: ['a-client'] },
+    { id: 't4', type: 'supply_install', archived: true, date: '2026-12-18', attachmentIds: ['a-arch'] },
+  ];
+  const atts = [
+    { id: 'a-orig', name: 'فاتورة-أصل.jpg', mime: 'image/jpeg', blob: {} },
+    { id: 'a-corr', name: 'فاتورة-مصححة.webp', mime: 'image/webp', blob: {} },
+    { id: 'a-pdf', name: 'فاتورة.pdf', mime: 'application/pdf', blob: {} },
+    { id: 'a-client', name: 'إيصال.jpg', mime: 'image/jpeg', blob: {} },
+    { id: 'a-arch', name: 'قديم.jpg', mime: 'image/jpeg', blob: {} },
+  ];
+  const docs = collectStatementDocuments(txs, atts, [{ id: 'i1', name: 'ألوميتال' }]);
+  assert.deepEqual(docs.map((d) => [d.id, d.kind]), [['a-corr', 'image'], ['a-pdf', 'pdf']]);
+  assert.match(docs[0].caption, /ألوميتال/);
 });

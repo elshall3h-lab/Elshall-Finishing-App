@@ -4,7 +4,7 @@ import { TX_TYPES, PROJECT_STATUS, PARTY_KINDS } from '../core/schema.js';
 import { projectSummary, partyLedger, finalStatementSummary, txDiscount, txGross, txNet } from '../core/calc.js';
 import { toPiasters, formatEGP } from '../core/money.js';
 import { buildTransaction, visibleFields, saveExitHash, saveNewHash } from './txform.js';
-import { buildClientStatement, statementShareText, statementPdfBlob, formatQtyUnit } from './statement.js';
+import { buildClientStatement, statementShareText, statementPdfBlob, collectStatementDocuments, formatQtyUnit } from './statement.js';
 import { DETAIL_UNITS, normalizeUnit, qtyLabel, priceLabel, qtyUnitText } from '../core/units.js';
 import { buildInternalReport, reportPdfBlob } from './report.js';
 import { HELP_SECTIONS, helpSectionForPath } from './help.js';
@@ -765,16 +765,16 @@ route(/^\/tx\/(.+)$/, async (m, q) => {
 // تنزيل/مشاركة PDF كشف العميل أو بروفته بنفس التنسيق واللوجو.
 // واتساب: مشاركة ملف PDF فقط مع سطر تعريفي قصير (المكتب والمشروع)،
 // وإلا تنزيل الملف وفتح واتساب بنفس السطر ليُرفق الملف يدويًا.
-async function downloadStatementPdf(st, fileName) {
-  const blob = await statementPdfBlob(st);
+async function downloadStatementPdf(st, fileName, documents = []) {
+  const blob = await statementPdfBlob(st, documents);
   const url = URL.createObjectURL(blob);
   const a = h('a', { href: url, download: fileName });
   document.body.append(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 4000);
   return blob;
 }
-async function shareStatementPdf(st, fileName, viaWhatsApp = false) {
-  const blob = await statementPdfBlob(st);
+async function shareStatementPdf(st, fileName, viaWhatsApp = false, documents = []) {
+  const blob = await statementPdfBlob(st, documents);
   const file = new File([blob], fileName, { type: 'application/pdf' });
   if (navigator.canShare && navigator.canShare({ files: [file] })) {
     await navigator.share({ files: [file], title: st.title, text: statementShareText(st) });
@@ -800,10 +800,11 @@ route(/^\/statement-preview\/(.+)$/, async (m) => {
   const id = m[1];
   const p = await repo.get('projects', id);
   if (!p) return { title: 'غير موجود', view: h('div', { class: 'empty' }, 'المشروع غير موجود.') };
-  const [allTx, statements, items] = await Promise.all([repo.list('transactions'), repo.list('statements'), repo.list('items')]);
+  const [allTx, statements, items, attachments] = await Promise.all([repo.list('transactions'), repo.list('statements'), repo.list('items'), repo.list('attachments')]);
   const txs = allTx.filter((t) => t.projectId === id && !t.archived);
   const closed = statements.filter((x) => x.projectId === id && x.kind === 'final')
     .sort((a, b) => b.revision - a.revision)[0];
+  const statementDocuments = () => collectStatementDocuments(closed ? (closed.lines || txs) : txs, attachments, items);
   const pctIn = h('input', { inputmode: 'decimal', placeholder: '10', value: '', 'aria-label': 'نسبة إشراف المكتب للبروفة' });
   const settleIn = h('input', { inputmode: 'decimal', placeholder: '0', value: '', 'aria-label': 'خصم تسوية الحساب للبروفة بالجنيه' });
   const pctBp = () => {
@@ -845,13 +846,14 @@ route(/^\/statement-preview\/(.+)$/, async (m) => {
   // مفاتيح ذكية صغيرة أنيقة بأيقوناتنا الثلاثية الأصلية، بلا أزرار ضخمة ملونة.
   const downloadBtn = shareKey('pdf', 'تنزيل', 'PDF', 'تنزيل PDF البروفة');
   downloadBtn.addEventListener('click', () => guard(downloadBtn, async () => {
-    await downloadStatementPdf(previewStatement(), fileName());
-    toast('نزّل ملف PDF البروفة');
+    const docs = statementDocuments();
+    await downloadStatementPdf(previewStatement(), fileName(), docs);
+    toast(docs.length ? `نزّل PDF الكشف بالمستندات (${docs.length})` : 'نزّل ملف PDF البروفة');
   }));
   const shareBtn = shareKey('share', 'مشاركة', 'PDF', 'مشاركة PDF البروفة', 'main');
-  shareBtn.addEventListener('click', () => guard(shareBtn, () => shareStatementPdf(previewStatement(), fileName(), false)));
+  shareBtn.addEventListener('click', () => guard(shareBtn, () => shareStatementPdf(previewStatement(), fileName(), false, statementDocuments())));
   const waBtn = shareKey('whatsapp', 'واتساب', 'PDF', 'مشاركة PDF البروفة واتساب', 'wa-key');
-  waBtn.addEventListener('click', () => guard(waBtn, () => shareStatementPdf(previewStatement(), fileName(), true)));
+  waBtn.addEventListener('click', () => guard(waBtn, () => shareStatementPdf(previewStatement(), fileName(), true, statementDocuments())));
   const tools = h('section', { class: 'preview-tools', 'aria-label': 'أدوات بروفة الكشف' },
     h('div', { class: 'preview-tools-head' },
       h('span', { class: 'preview-tools-title' }, 'أدوات الكشف'),
@@ -883,7 +885,7 @@ route(/^\/final\/(.+)$/, async (m) => {
   const id = m[1];
   const p = await repo.get('projects', id);
   if (!p) return { title: 'غير موجود', view: h('div', { class: 'empty' }, 'المشروع غير موجود.') };
-  const [allTx, statements, items] = await Promise.all([repo.list('transactions'), repo.list('statements'), repo.list('items')]);
+  const [allTx, statements, items, attachments] = await Promise.all([repo.list('transactions'), repo.list('statements'), repo.list('items'), repo.list('attachments')]);
   const txs = allTx.filter((t) => t.projectId === id && !t.archived);
   const closed = statements.filter((x) => x.projectId === id && x.kind === 'final')
     .sort((a, b) => b.revision - a.revision)[0];
@@ -952,6 +954,11 @@ route(/^\/final\/(.+)$/, async (m) => {
     if (settle == null) throw new Error('أدخل خصم تسوية الحساب مبلغًا صحيحًا أو اتركه فارغًا');
     return buildClientStatement(p, finalStatementSummary(txs, bp, settle), { draft: true, transactions: txs, items });
   };
+  // المستندات المرفقة بحركات الكشف تخرج بعد صفحاته في نفس ملف PDF
+  // للطباعة والمشاركة وواتساب — كانت لا تُمرَّر أصلًا فلا تظهر.
+  const statementDocuments = () => collectStatementDocuments(
+    (closed && pctBp() == null && settleIn.value.trim() === '') ? (closed.lines || txs) : txs,
+    attachments, items);
   // بروفة الكشف لحظيًا أثناء كتابة نسبة إشراف المكتب، قبل القفل أو الطباعة.
   const previewBox = h('div');
   function drawPreview() {
@@ -969,7 +976,7 @@ route(/^\/final\/(.+)$/, async (m) => {
   }
   const sharePdf = async (viaWhatsApp) => {
     const st = clientStatement();
-    const blob = await statementPdfBlob(st);
+    const blob = await statementPdfBlob(st, statementDocuments());
     const file = new File([blob], `الكشف-النهائي-${p.name}.pdf`, { type: 'application/pdf' });
     if (navigator.canShare && navigator.canShare({ files: [file] })) {
       await navigator.share({ files: [file], title: st.title, text: statementShareText(st) });
@@ -987,7 +994,7 @@ route(/^\/final\/(.+)$/, async (m) => {
   const printBtn = shareKey('print', 'طباعة', 'PDF', 'طباعة الكشف النهائي');
   printBtn.addEventListener('click', () => guard(printBtn, async () => {
     const st = clientStatement();
-    const blob = await statementPdfBlob(st);
+    const blob = await statementPdfBlob(st, statementDocuments());
     const url = URL.createObjectURL(blob);
     const w = window.open(url, '_blank');
     if (!w) { const a = h('a', { href: url, download: `الكشف-النهائي-${p.name}.pdf` }); document.body.append(a); a.click(); a.remove(); }

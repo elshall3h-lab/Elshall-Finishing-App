@@ -188,6 +188,39 @@ export function statementShareText(st) {
     : 'مكتب الشال للتشطيبات المعمارية';
 }
 
+// مستندات الكشف: مرفقات حركات التكلفة الداخلة في الكشف نفسه، بالترتيب
+// الزمني، وبلا تكرار. كاميرا الشال تحفظ الأصل والمصححة معًا؛ للطباعة
+// نأخذ المصححة فقط حتى لا تتكرر الفاتورة، والأصل يفضل محفوظًا في الحركة.
+export function collectStatementDocuments(transactions = [], attachments = [], items = []) {
+  const byId = new Map((attachments || []).filter(Boolean).map((a) => [a.id, a]));
+  const itemById = new Map((items || []).filter(Boolean).map((i) => [i.id, i]));
+  const seen = new Set();
+  const docs = [];
+  const txs = [...(transactions || [])]
+    .filter((t) => t && !t.archived && isCost(t))
+    .sort((a, b) => String(a.date || '').localeCompare(String(b.date || ''))
+      || String(a.createdAt || '').localeCompare(String(b.createdAt || '')));
+  for (const tx of txs) {
+    const ids = [...new Set([tx.attachmentId, ...(tx.attachmentIds || [])].filter(Boolean))];
+    const records = ids.map((id) => byId.get(id)).filter(Boolean);
+    const hasCorrected = records.some((a) => /مصححة/.test(a.name || ''));
+    for (const id of ids) {
+      if (seen.has(id)) continue;
+      const att = byId.get(id);
+      if (!att) continue;
+      if (hasCorrected && /أصل/.test(att.name || '')) continue;
+      seen.add(id);
+      const mime = att.mime || att.blob?.type || '';
+      const kind = mime.includes('pdf') || /\.pdf$/i.test(att.name || '') ? 'pdf'
+        : mime.startsWith('image/') || /\.(jpe?g|png|webp|gif|heic|heif)$/i.test(att.name || '') ? 'image' : 'other';
+      const itemName = clean(tx.itemName) || clean(itemById.get(tx.itemId)?.name);
+      const caption = [itemName, clean(tx.description), tx.date].filter(Boolean).join(' — ');
+      docs.push({ id, name: att.name || 'مستند مرفق', mime, blob: att.blob || null, kind, caption });
+    }
+  }
+  return docs;
+}
+
 export function statementText(st) {
   const lines = ['مكتب الشال للتشطيبات المعمارية', st.title, `المشروع: ${st.projectName}`];
   if (st.client) lines.push(`العميل: ${st.client}`);
@@ -236,9 +269,93 @@ function wrapText(x, text, maxWidth) {
   return lines;
 }
 
+
+async function decodeDocumentImage(blob) {
+  if (typeof createImageBitmap === 'function') {
+    try { return await createImageBitmap(blob); } catch {}
+  }
+  const url = URL.createObjectURL(blob);
+  try {
+    return await new Promise((res, rej) => {
+      const img = new Image();
+      img.onload = () => res(img);
+      img.onerror = rej;
+      img.src = url;
+    });
+  } finally { setTimeout(() => URL.revokeObjectURL(url), 1000); }
+}
+
+// صفحات المستندات المرفقة بعد صفحات الكشف: صورة كاملة في صفحة A4 بعنوانها،
+// وصفحات PDF المرفق تُرسم محليًا بـPDF.js (يُحمَّل كسولًا عند الحاجة فقط).
+// أي مستند يتعذر رسمه تخرج له صفحة تنبيه باسمه بدل ما يختفي بصمت.
+async function documentPageCanvases(documents, W, H, M) {
+  const canvases = [];
+  const makePage = (doc, sub = '') => {
+    const c = document.createElement('canvas'); c.width = W; c.height = H;
+    const x = c.getContext('2d');
+    x.fillStyle = '#ffffff'; x.fillRect(0, 0, W, H);
+    x.fillStyle = '#221a08'; x.textAlign = 'center';
+    x.font = '700 40px Cairo, Tahoma, sans-serif';
+    x.fillText('المستندات المرفقة', W / 2, 76);
+    x.fillStyle = '#c9a24b'; x.fillRect(M, 96, W - M * 2, 4);
+    x.direction = 'rtl'; x.fillStyle = '#4a3a12'; x.font = '700 34px Cairo, Tahoma, sans-serif';
+    const title = [doc.caption, sub].filter(Boolean).join(' — ') || doc.name;
+    wrapText(x, title, W - M * 2).slice(0, 2)
+      .forEach((line, i) => x.fillText(line, W / 2, 148 + i * 44));
+    x.fillStyle = '#6b6250'; x.font = '400 28px Cairo, Tahoma, sans-serif';
+    x.fillText(doc.name, W / 2, 240);
+    return { c, x };
+  };
+  const fitDraw = (x, source, sw, sh) => {
+    const boxW = W - M * 2, boxH = H - 270 - 90;
+    const scale = Math.min(boxW / sw, boxH / sh);
+    const dw = Math.round(sw * scale), dh = Math.round(sh * scale);
+    x.drawImage(source, Math.round((W - dw) / 2), 270 + Math.round((boxH - dh) / 2), dw, dh);
+  };
+  for (const doc of documents || []) {
+    try {
+      if (!doc.blob) throw new Error('missing');
+      if (doc.kind === 'image') {
+        const img = await decodeDocumentImage(doc.blob);
+        const { c, x } = makePage(doc);
+        fitDraw(x, img, img.width || img.naturalWidth, img.height || img.naturalHeight);
+        canvases.push(c);
+        img.close?.();
+      } else if (doc.kind === 'pdf') {
+        const pdfjs = await import('./vendor/pdf.min.mjs');
+        pdfjs.GlobalWorkerOptions.workerSrc = new URL('./vendor/pdf.worker.min.mjs', import.meta.url).href;
+        const pdf = await pdfjs.getDocument({ data: await doc.blob.arrayBuffer() }).promise;
+        for (let n = 1; n <= pdf.numPages; n++) {
+          const page = await pdf.getPage(n);
+          const base = page.getViewport({ scale: 1 });
+          const scale = Math.min(1080 / base.width, 1394 / base.height);
+          const viewport = page.getViewport({ scale });
+          const src = document.createElement('canvas');
+          src.width = Math.ceil(viewport.width); src.height = Math.ceil(viewport.height);
+          await page.render({ canvasContext: src.getContext('2d'), viewport }).promise;
+          const { c, x } = makePage(doc, pdf.numPages > 1 ? `صفحة ${n} من ${pdf.numPages}` : '');
+          fitDraw(x, src, src.width, src.height);
+          canvases.push(c);
+        }
+        await pdf.destroy?.();
+      } else {
+        throw new Error('unsupported');
+      }
+    } catch {
+      const { c, x } = makePage(doc);
+      x.fillStyle = '#8a2b1d'; x.font = '700 38px Cairo, Tahoma, sans-serif';
+      x.fillText('تعذّر رسم هذا المستند داخل الكشف', W / 2, 700);
+      x.fillStyle = '#6b6250'; x.font = '400 32px Cairo, Tahoma, sans-serif';
+      x.fillText('افتحه من حركته في البرنامج واطبعه من هناك', W / 2, 760);
+      canvases.push(c);
+    }
+  }
+  return canvases;
+}
+
 // رسم الكشف المفصّل على Canvas بصفحات A4 (العربية تتشكّل بمحرك المتصفح)
 // ثم تضمين الصور في PDF حقيقي متعدد الصفحات عند الحاجة.
-export async function statementPdfBlob(st) {
+export async function statementPdfBlob(st, documents = []) {
   try {
     await document.fonts.load('700 64px Cairo');
     await document.fonts.load('700 38px Cairo');
@@ -252,6 +369,7 @@ export async function statementPdfBlob(st) {
     img.src = 'icons/icon-512.png';
   });
   const W = 1240, H = 1754, M = 80;
+  const docCanvases = await documentPageCanvases(documents, W, H, M);
   const blocks = [];
 
   const info = [['المشروع', st.projectName]];
@@ -399,9 +517,18 @@ export async function statementPdfBlob(st) {
     x.fillStyle = '#6b6250'; x.textAlign = 'center';
     x.font = '400 32px Cairo, Tahoma, sans-serif';
     if (pageIndex === pages.length - 1) x.fillText('شكراً لتعاملكم معنا', W / 2, H - 112);
-    x.fillText(`صفحة ${pageIndex + 1} من ${pages.length}`, W / 2, H - 62);
+    x.fillText(`صفحة ${pageIndex + 1} من ${pages.length + docCanvases.length}`, W / 2, H - 62);
     images.push(c);
   });
+
+  docCanvases.forEach((c, i) => {
+    const x = c.getContext('2d');
+    x.fillStyle = '#6b6250'; x.textAlign = 'center';
+    x.font = '400 32px Cairo, Tahoma, sans-serif';
+    x.fillText(`صفحة ${pages.length + i + 1} من ${pages.length + docCanvases.length}`, W / 2, H - 62);
+    images.push(c);
+  });
+  const totalPages = images.length;
 
   const jpegImages = [];
   for (const c of images) {
@@ -424,8 +551,8 @@ export async function statementPdfBlob(st) {
   const imgObj = (i) => 4 + i * 3;
   const contentObj = (i) => 5 + i * 3;
   obj(1, '<< /Type /Catalog /Pages 2 0 R >>');
-  obj(2, `<< /Type /Pages /Kids [${pages.map((_, i) => pageObj(i) + ' 0 R').join(' ')}] /Count ${pages.length} >>`);
-  pages.forEach((_, i) => {
+  obj(2, `<< /Type /Pages /Kids [${images.map((_, i) => pageObj(i) + ' 0 R').join(' ')}] /Count ${totalPages} >>`);
+  images.forEach((_, i) => {
     const img = jpegImages[i];
     obj(pageObj(i), `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /XObject << /Im ${imgObj(i)} 0 R >> >> /Contents ${contentObj(i)} 0 R >>`);
     offsets[imgObj(i)] = len;
@@ -434,7 +561,7 @@ export async function statementPdfBlob(st) {
     const content = 'q 595 0 0 842 0 0 cm /Im Do Q';
     obj(contentObj(i), `<< /Length ${content.length} >>\nstream\n${content}\nendstream`);
   });
-  const count = 2 + pages.length * 3;
+  const count = 2 + totalPages * 3;
   const xref = len;
   str(`xref\n0 ${count + 1}\n0000000000 65535 f \n`);
   for (let i = 1; i <= count; i++) str(String(offsets[i]).padStart(10, '0') + ' 00000 n \n');
