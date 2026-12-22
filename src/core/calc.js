@@ -73,6 +73,20 @@ export function partyLedger(transactions, partyId) {
   return { due, paid, balance: due - paid };
 }
 
+// دفتر Elshall Office المستقل تمامًا: المستحق والمدفوع والباقي
+// من قيود يدوية officeEntries فقط (due = اللي واصل منه ومستحق له،
+// payment = دفعة له). لا يقرأ transactions ولا كشف المشروع أبدًا.
+export function officeLedger(entries, officePartyId) {
+  let due = 0;
+  let paid = 0;
+  for (const e of entries || []) {
+    if (!live(e) || e.officePartyId !== officePartyId) continue;
+    if (e.kind === 'due') due += e.amount;
+    else if (e.kind === 'payment') paid += e.amount;
+  }
+  return { due, paid, balance: due - paid };
+}
+
 // ترحيل حركة إلى بند آخر: يغيّر البند فقط ولا يمس المبلغ.
 export function reclassify(tx, newItemId) {
   if (kindOf(tx) !== 'cost') throw new Error('الترحيل بين البنود للتكاليف فقط');

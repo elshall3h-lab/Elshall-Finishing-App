@@ -1,7 +1,7 @@
 import { IdbAdapter } from '../db/idb-adapter.js';
 import { Repo, newId } from '../db/repo.js';
 import { TX_TYPES, PROJECT_STATUS, PARTY_KINDS } from '../core/schema.js';
-import { projectSummary, partyLedger, finalStatementSummary, txDiscount, txGross, txNet } from '../core/calc.js';
+import { projectSummary, partyLedger, officeLedger, finalStatementSummary, txDiscount, txGross, txNet } from '../core/calc.js';
 import { toPiasters, formatEGP } from '../core/money.js';
 import { buildTransaction, visibleFields, saveExitHash, saveNewHash } from './txform.js';
 import { buildClientStatement, statementShareText, statementPdfBlob, collectStatementDocuments, formatQtyUnit, partyInvoicesPdfBlob } from './statement.js';
@@ -14,7 +14,7 @@ import * as Drive from '../drive.js';
 
 // رقم الإصدار الظاهر في الشارة تحت العنوان. كل نشر جديد يزوّده واحدًا،
 // ويتزامن مع اسم كاش عامل الخدمة في sw.js ونص الشارة في index.html.
-const APP_VERSION = '35';
+const APP_VERSION = '36';
 
 let repo;
 const $ = (id) => document.getElementById(id);
@@ -43,6 +43,22 @@ const KIND_PLURAL = { supplier: 'الموردون', craftsman: 'الصنايعي
 const TRADES = ['صنايعي عام','مبلط','سباك','حداد','نجار','كهربائي','دهان','محارة','جبس','ألوميتال','رخام','تكييف','زجاج','مورد خامات','مقاول','أخرى'];
 const METHOD_AR = { cash: 'نقدي', transfer: 'تحويل', cheque: 'شيك', wallet: 'محفظة' };
 const partyTrade = (p) => p.trade || (p.kind === 'supplier' ? 'مورد خامات' : p.kind === 'contractor' ? 'مقاول' : p.kind === 'craftsman' ? 'صنايعي عام' : 'أخرى');
+// تصنيفات Elshall Office: الأساسية + ما يضيفه محمد بزر الزائد، محفوظة
+// في meta داخل نفس قاعدة التطبيق فتدخل النسخ الاحتياطي والاستعادة.
+async function officeCategories(parties = []) {
+  const saved = (await repo.get('meta', 'officeCategories'))?.value;
+  return [...new Set([...TRADES, ...(Array.isArray(saved) ? saved : []), ...parties.map(partyTrade)])].filter(Boolean);
+}
+async function addOfficeCategory(name) {
+  const clean = String(name || '').trim();
+  if (!clean) return '';
+  const saved = (await repo.get('meta', 'officeCategories'))?.value;
+  const custom = Array.isArray(saved) ? saved : [];
+  if (!TRADES.includes(clean) && !custom.includes(clean)) {
+    await repo.put('meta', { id: 'officeCategories', value: [...custom, clean] });
+  }
+  return clean;
+}
 const phoneDigits = (p) => String(p.phone || '').replace(/\D/g, '');
 const waHref = (p) => { const d = phoneDigits(p); return d ? `https://wa.me/${d.startsWith('20') ? d : '20' + d.replace(/^0/, '')}` : ''; };
 const prefs = { sound: () => ls.get('sound') !== '0', vib: () => ls.get('vib') !== '0' };
@@ -106,6 +122,7 @@ const OFFICE_ICONS = {
   upload: [['path', { d: 'M12 15V4m0 0L8 8m4-4 4 4' }], ['path', { d: 'M4 16v4h16v-4' }]],
   check: [['path', { d: 'M4.5 12.5l5 5L19.5 7' }]],
   chart: [['path', { d: 'M5 20V11M12 20V4M19 20v-7' }]],
+  wallet: [['path', { d: 'M4 7a2 2 0 0 1 2-2h13v3' }], ['path', { d: 'M4 7v11a2 2 0 0 0 2 2h14a1 1 0 0 0 1-1v-8a1 1 0 0 0-1-1H6a2 2 0 0 1-2-2z' }], ['circle', { cx: '16.5', cy: '15', r: '1', fill: 'currentColor' }]],
   download: [['path', { d: 'M12 4v11m0 0l-4-4m4 4l4-4' }], ['path', { d: 'M4 16v4h16v-4' }]],
   x: [['path', { d: 'M6 6l12 12M18 6L6 18' }]],
 };
@@ -1233,88 +1250,95 @@ route(/^\/party\/(.+)$/, async (m) => {
 });
 
 
-// ---------- بوابة حسابات المكتب الداخلية ----------
-// بوابة رئيسية إضافية خاصة بمكتب الشال لكل من يعمل بالمشروع:
-// صنايعي/مبلط/سباك/حداد/مورد/مقاول، بالاسم والفون والمهنة والمشروع
-// والمستحق والدفعات بتواريخها وطرقها وملاحظاتها والباقي. قراءة من
-// نفس الحركات، والدفعة contractor_payment لا تدخل تكلفة المشروع ولا
-// كشف العميل، وبوابة الأطراف الحالية وكتابة الكشف لا تتغيران.
+// ---------- Elshall Office: دفتر مستقل تمامًا ----------
+// حسابات جارية خاصة بالمكتب لناس قد يعملون في مشاريع أخرى أيضًا.
+// لا يقرأ ولا يحوّل حركات المشروع أو كشف العميل أو بوابة الأطراف:
+// محمد يضيف الطرف بنفسه، ويحط اللي واصل منه (due) والدفعات
+// (payment) يدويًا، والمستحق/المدفوع/الباقي من قيوده هو فقط.
+// الباقي من جهة المكتب بموجب وسالب: موجب أخضر «للمكتب» (مدفوع
+// له أكثر من المستحق، كعربون، فهو مديون للمكتب)، وطالب أحمر
+// «علينا» (باقي له يطالبنا به)، وصفر «مسدد» بلا لون صارخ.
+// b هنا باقي الدفتر الخام (مستحق − مدفوع) فإشارة العرض عكسه.
+const balanceClass = (b) => (b < 0 ? 'bal-pos' : b > 0 ? 'bal-neg' : 'bal-zero');
+const signedMoney = (b) => (b < 0 ? '+' : b > 0 ? '-' : '') + money(Math.abs(b));
+const balanceEl = (b, cls = '') => h('span', { class: `num office-bal ${balanceClass(b)} ${cls}`.trim() }, signedMoney(b));
+const balanceLabel = (b) => (b < 0 ? 'للمكتب' : b > 0 ? 'علينا' : 'مسدد');
 route(/^\/office-parties$/, async () => {
-  const [parties, txs, projects] = await Promise.all([repo.list('parties'), repo.list('transactions'), repo.list('projects')]);
-  const pn = Object.fromEntries(projects.map((x) => [x.id, x.name]));
+  // القائمة نظيفة: التصنيف والاسم وبجانب كل اسم باقيه، بلا رخامة
+  // إجمالي كبيرة. الضغط يفتح صفحة الطرف بكل التفاصيل.
+  const [parties, entries] = await Promise.all([repo.list('officeParties'), repo.list('officeEntries')]);
   const live = parties.filter((p) => !p.archived);
-  const rows = live.map((p) => {
-    const mine = txs.filter((t) => t.partyId === p.id && !t.archived);
-    const pays = mine.filter((t) => TX_TYPES[t.type]?.kind === 'payment').sort((a, b) => (b.date || '').localeCompare(a.date || ''));
-    const projNames = [...new Set(mine.map((t) => pn[t.projectId]).filter(Boolean))];
-    return { p, l: partyLedger(txs, p.id), lastPay: pays[0]?.date || '', projNames };
-  });
-  const totalDue = rows.reduce((sum, x) => sum + x.l.due, 0);
-  const totalPaid = rows.reduce((sum, x) => sum + x.l.paid, 0);
   const v = h('div');
-  v.append(h('div', { class: 'stats office-stats' },
-    h('div', { class: 'stat' }, h('b', {}, money(totalDue)), h('small', {}, 'إجمالي المستحق')),
-    h('div', { class: 'stat' }, h('b', {}, money(totalPaid)), h('small', {}, 'إجمالي المدفوع')),
-    h('div', { class: 'stat' }, h('b', {}, money(totalDue - totalPaid)), h('small', {}, 'إجمالي الباقي'))));
-  const search = h('input', { type: 'search', placeholder: 'بحث', 'aria-label': 'بحث بالاسم أو الفون أو المهنة أو المشروع' });
-  const filter = select([['', 'الكل'], ...PARTY_KINDS.map((k) => [k, KIND_PLURAL[k]])], '');
-  const tradeFilter = select([['', 'كل المهن'], ...TRADES.map((t) => [t, t])], '');
-  const sort = select([['balance', 'الباقي'], ['due', 'المستحق'], ['lastPay', 'آخر دفعة'], ['name', 'الاسم']], 'balance');
-  let sortDir = 'desc';
-  const sortDirBtn = h('button', { class: 'office-sort-dir', type: 'button', 'aria-label': 'ترتيب تنازلي' }, '↓');
+  const search = h('input', { type: 'search', placeholder: 'بحث', 'aria-label': 'بحث بالاسم أو الفون أو التصنيف' });
+  const categories = await officeCategories(live);
+  const tradeFilter = select([['', 'تصنيف'], ...categories.map((t) => [t, t])], '', { 'aria-label': 'تصنيف' });
+  const addCategoryBtn = officeKey('plus', 'إضافة تصنيف');
+  let sortDir = 'asc';
+  const sortDirBtn = h('button', { class: 'office-sort-dir', type: 'button', 'aria-label': 'ترتيب تصاعدي' }, '↑');
   const c = h('div', { class: 'card' });
   const draw = () => {
     c.replaceChildren();
     const q = search.value.trim();
-    const shown = rows.filter(({ p, projNames }) => (!filter.value || (p.kind || 'other') === filter.value)
-      && (!tradeFilter.value || partyTrade(p) === tradeFilter.value)
-      && (!q || [p.name, p.phone || '', partyTrade(p), ...projNames].some((x) => x.includes(q))));
-    shown.sort((a, b) => {
-      const cmp = sort.value === 'name' ? a.p.name.localeCompare(b.p.name, 'ar')
-        : sort.value === 'due' ? a.l.due - b.l.due
-        : sort.value === 'lastPay' ? (a.lastPay || '').localeCompare(b.lastPay || '')
-        : Math.abs(a.l.balance) - Math.abs(b.l.balance);
-      return (sortDir === 'desc' ? -cmp : cmp) || a.p.name.localeCompare(b.p.name, 'ar');
-    });
-    if (!shown.length) c.append(h('div', { class: 'empty' }, 'لا يوجد طرف مطابق.'));
-    for (const { p, l, lastPay, projNames } of shown) {
-      const main = h('a', { class: 'office-main', href: `#/office-party/${p.id}` },
-        h('div', { class: 'office-name' }, p.name, h('span', { class: 'office-chip' }, partyTrade(p))),
-        h('div', { class: 'sub' }, [p.phone, projNames.join('، '), lastPay ? `آخر دفعة ${lastPay}` : ''].filter(Boolean).join(' • ')));
-      const acts = h('div', { class: 'office-mini' });
-      if (p.phone) acts.append(officeKey('phone', `اتصال ${p.name}`, { href: `tel:${phoneDigits(p)}` }),
-        officeKey('whatsapp', `واتساب ${p.name}`, { href: waHref(p), target: '_blank' }));
-      c.append(h('div', { class: 'item office-party' }, main, acts,
-        h('div', { class: 'office-balance' }, h('span', { class: 'num' }, money(Math.abs(l.balance))),
-          h('small', {}, l.balance > 0 ? 'باقي له' : l.balance < 0 ? 'مدفوع زيادة' : 'مسدد'))));
+    const shown = live.filter((p) => (!tradeFilter.value || partyTrade(p) === tradeFilter.value)
+      && (!q || [p.name, p.phone || '', partyTrade(p)].some((x) => x.includes(q))));
+    shown.sort((a, b) => (sortDir === 'desc' ? -1 : 1) * a.name.localeCompare(b.name, 'ar'));
+    if (!shown.length) c.append(h('div', { class: 'empty' }, live.length ? 'لا يوجد طرف مطابق.' : 'لا يوجد طرف بعد.'));
+    for (const p of shown) {
+      const balance = officeLedger(entries, p.id).balance;
+      c.append(h('div', { class: 'item office-party' },
+        h('a', { class: 'office-main', href: `#/office-party/${p.id}` },
+          h('div', { class: 'office-name' }, p.name, h('span', { class: 'office-chip' }, partyTrade(p))),
+          h('div', { class: 'office-balance' }, balanceEl(balance),
+            h('small', { class: balanceClass(balance) }, balanceLabel(balance))))));
     }
   };
-  search.addEventListener('input', draw); filter.addEventListener('change', draw);
-  tradeFilter.addEventListener('change', draw); sort.addEventListener('change', draw);
+  search.addEventListener('input', draw);
+  tradeFilter.addEventListener('change', draw);
   sortDirBtn.addEventListener('click', () => {
     sortDir = sortDir === 'desc' ? 'asc' : 'desc';
     sortDirBtn.textContent = sortDir === 'desc' ? '↓' : '↑';
     sortDirBtn.setAttribute('aria-label', sortDir === 'desc' ? 'ترتيب تنازلي' : 'ترتيب تصاعدي');
     draw();
   });
+  addCategoryBtn.addEventListener('click', () => guard(addCategoryBtn, async () => {
+    const name = await addOfficeCategory(prompt('تصنيف جديد'));
+    if (!name) return;
+    if (![...tradeFilter.options].some((o) => o.value === name)) tradeFilter.append(h('option', { value: name }, name));
+    tradeFilter.value = name;
+    draw();
+  }));
   draw();
   v.append(h('div', { class: 'office-search' }, search,
       officeKey('chart', 'تقارير Elshall Office', { href: '#/office-reports' }),
-      officeKey('plus', 'طرف / صنايعي جديد', { href: '#/party-form?office=1', cls: 'pri' })),
-    h('div', { class: 'office-tools3' }, filter, tradeFilter, sort, sortDirBtn), c);
+      officeKey('plus', 'طرف / صنايعي جديد', { href: '#/office-party-form', cls: 'pri' })),
+    h('div', { class: 'office-list-tools' }, h('div', { class: 'office-category' }, tradeFilter, addCategoryBtn), sortDirBtn), c);
   return { title: 'Elshall Office', view: v };
 });
-// تقارير Elshall Office المنفصلة: خاصة بالبوابة فقط، لا علاقة لها
-// بكشف العميل ولا تظهر فيه. بالمهنة وبالمشروع وباقي قديم بلا دفعة
-// ودفعات الفترة، وتصدير PDF/واتساب/CSV من البوابة فقط.
+route(/^\/office-party-form(?:\/(.+))?$/, async (m) => {
+  const p = (m[1] && (await repo.get('officeParties', m[1]))) || { id: newId(), kind: 'supplier' };
+  if (m[1] && !p.name) return { title: 'غير موجود', view: h('div', { class: 'empty' }, 'الطرف غير موجود.') };
+  const name = h('input', { value: p.name || '' }), phone = h('input', { type: 'tel', value: p.phone || '' });
+  const kind = select(PARTY_KINDS.map((k) => [k, KIND_AR[k]]), p.kind || 'supplier');
+  const categories = await officeCategories([p]);
+  const trade = select(categories.map((t) => [t, t]), partyTrade(p), { 'aria-label': 'تصنيف' });
+  const notes = h('input', { value: p.notes || '', placeholder: 'ملاحظة داخلية اختيارية' });
+  const save = officeKey('check', 'حفظ الطرف', { cls: 'pri office-save' });
+  save.addEventListener('click', () => guard(save, async () => {
+    if (!name.value.trim()) throw new Error('أدخل الاسم');
+    await repo.put('officeParties', { ...p, name: name.value.trim(), phone: phone.value.trim(), kind: kind.value, trade: trade.value, notes: notes.value.trim() });
+    toast('تم الحفظ'); location.hash = `#/office-party/${p.id}`;
+  }));
+  return { title: m[1] ? 'تعديل الطرف' : 'طرف جديد', view: h('div', {}, field('الاسم', name), field('رقم الفون / واتساب', phone), field('نوع التعامل', kind), field('تصنيف', trade), field('ملاحظات داخلية', notes), save) };
+});
+// تقارير Elshall Office المنفصلة: من قيود الدفتر اليدوية فقط،
+// بالتصنيف وباقي قديم بلا دفعة ودفعات الفترة، وتصدير من البوابة فقط.
 route(/^\/office-reports$/, async () => {
-  const [parties, txs, projects] = await Promise.all([repo.list('parties'), repo.list('transactions'), repo.list('projects')]);
-  const pn = Object.fromEntries(projects.map((x) => [x.id, x.name]));
+  const [parties, entries] = await Promise.all([repo.list('officeParties'), repo.list('officeEntries')]);
   const live = parties.filter((p) => !p.archived);
   const rows = live.map((p) => {
-    const mine = txs.filter((t) => t.partyId === p.id && !t.archived);
-    const pays = mine.filter((t) => TX_TYPES[t.type]?.kind === 'payment').sort((a, b) => (b.date || '').localeCompare(a.date || ''));
-    return { p, l: partyLedger(txs, p.id), lastPay: pays[0]?.date || '' };
+    const pays = entries.filter((e) => e.officePartyId === p.id && !e.archived && e.kind === 'payment')
+      .sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+    return { p, l: officeLedger(entries, p.id), lastPay: pays[0]?.date || '' };
   });
   const totalDue = rows.reduce((s, x) => s + x.l.due, 0);
   const totalPaid = rows.reduce((s, x) => s + x.l.paid, 0);
@@ -1322,28 +1346,16 @@ route(/^\/office-reports$/, async () => {
   v.append(h('div', { class: 'stats office-stats' },
     h('div', { class: 'stat' }, h('b', {}, money(totalDue)), h('small', {}, 'إجمالي المستحق')),
     h('div', { class: 'stat' }, h('b', {}, money(totalPaid)), h('small', {}, 'إجمالي المدفوع')),
-    h('div', { class: 'stat' }, h('b', {}, money(totalDue - totalPaid)), h('small', {}, 'إجمالي الباقي'))));
+    h('div', { class: 'stat' }, balanceEl(totalDue - totalPaid), h('small', {}, 'إجمالي الباقي'))));
   const period = select([['0', 'الكل'], ['30', 'آخر 30 يوم'], ['90', 'آخر 90 يوم']], '30');
   period.classList.add('office-period');
   const body = h('div');
-  const groupRows = (keyFn) => {
+  const groupRows = () => {
     const map = new Map();
     for (const x of rows) {
-      const k = keyFn(x);
+      const k = partyTrade(x.p);
       if (!map.has(k)) map.set(k, { name: k, count: 0, due: 0, paid: 0 });
       const g = map.get(k); g.count++; g.due += x.l.due; g.paid += x.l.paid;
-    }
-    return [...map.values()].sort((a, b) => (b.due - b.paid) - (a.due - a.paid));
-  };
-  const projectRows = () => {
-    const map = new Map();
-    for (const t of txs.filter((x) => x.partyId && !x.archived)) {
-      const k = pn[t.projectId] || 'حساب عام بالمكتب';
-      if (!map.has(k)) map.set(k, { name: k, due: 0, paid: 0 });
-      const g = map.get(k), kind = TX_TYPES[t.type]?.kind;
-      if (kind === 'cost') { g.due += txNet(t); if (t.paymentStatus === 'paid') g.paid += txNet(t); }
-      else if (kind === 'payment') g.paid += t.amount;
-      else if (kind === 'adjustment') g.due -= t.amount;
     }
     return [...map.values()].sort((a, b) => (b.due - b.paid) - (a.due - a.paid));
   };
@@ -1357,21 +1369,23 @@ route(/^\/office-reports$/, async () => {
   const periodPays = () => {
     const days = Number(period.value);
     const from = days ? new Date(Date.now() - days * 86400000).toISOString().slice(0, 10) : '';
-    return txs.filter((t) => t.partyId && !t.archived && TX_TYPES[t.type]?.kind === 'payment' && (!from || (t.date || '') >= from))
+    const liveIds = new Set(live.map((p) => p.id));
+    return entries.filter((e) => liveIds.has(e.officePartyId) && !e.archived && e.kind === 'payment' && (!from || (e.date || '') >= from))
       .sort((a, b) => (b.date || '').localeCompare(a.date || ''));
   };
-  const repRow = (main, sub, amount, extra = null) => h('div', { class: 'office-rep-row' },
+  // صفوف الباقي موقّعة ومُلوّنة، ودفعات الفترة مبالغ عادية بلا إشارة.
+  const repRow = (main, sub, amount, extra = null, signed = false) => h('div', { class: 'office-rep-row' },
     h('div', { class: 'office-rep-main' }, h('div', { class: 'office-name' }, main),
       sub ? h('div', { class: 'sub' }, sub) : null),
-    extra, h('div', { class: 'office-balance' }, h('span', { class: 'num' }, money(amount))));
+    extra, h('div', { class: 'office-balance' }, signed ? balanceEl(amount) : h('span', { class: 'num' }, money(amount)),
+      signed ? h('small', { class: balanceClass(amount) }, balanceLabel(amount)) : null));
   const section = (title, card) => { body.append(h('h2', {}, title), card); };
   const buildRep = () => ({
     title: 'Elshall Office — تقرير داخلي', date: today(), total: totalDue - totalPaid,
     sections: [
-      { heading: 'الباقي حسب المهنة', rows: groupRows((x) => partyTrade(x.p)).map((g) => [`${g.name} (${g.count})`, g.due - g.paid]) },
-      { heading: 'الباقي حسب المشروع', rows: projectRows().map((g) => [g.name, g.due - g.paid]) },
+      { heading: 'الباقي حسب التصنيف', rows: groupRows().map((g) => [`${g.name} (${g.count})`, g.due - g.paid]) },
       { heading: 'باقي بلا دفعة من 30 يوم', rows: staleRows().map((x) => [x.p.name, x.l.balance]) },
-      { heading: 'دفعات الفترة', rows: periodPays().map((t) => [`${live.find((p) => p.id === t.partyId)?.name || ''} — ${t.date || ''}`, t.amount]) },
+      { heading: 'دفعات الفترة', rows: periodPays().map((e) => [`${live.find((p) => p.id === e.officePartyId)?.name || ''} — ${e.date || ''}`, e.amount]) },
     ],
   });
   const saveBlob = (blob, name) => {
@@ -1383,23 +1397,17 @@ route(/^\/office-reports$/, async () => {
   const draw = () => {
     body.replaceChildren();
     const byTrade = h('div', { class: 'card' });
-    for (const g of groupRows((x) => partyTrade(x.p))) {
-      byTrade.append(repRow(g.name, `${g.count} • مستحق ${money(g.due)} • مدفوع ${money(g.paid)}`, g.due - g.paid));
+    for (const g of groupRows()) {
+      byTrade.append(repRow(g.name, `${g.count} • مستحق ${money(g.due)} • مدفوع ${money(g.paid)}`, g.due - g.paid, null, true));
     }
     if (!byTrade.children.length) byTrade.append(h('div', { class: 'empty' }, 'لا توجد بيانات بعد.'));
-    section('حسب المهنة', byTrade);
-    const byProject = h('div', { class: 'card' });
-    for (const g of projectRows()) {
-      byProject.append(repRow(g.name, `مستحق ${money(g.due)} • مدفوع ${money(g.paid)}`, g.due - g.paid));
-    }
-    if (!byProject.children.length) byProject.append(h('div', { class: 'empty' }, 'لا توجد بيانات بعد.'));
-    section('حسب المشروع', byProject);
+    section('حسب التصنيف', byTrade);
     const stale = h('div', { class: 'card' });
     for (const x of staleRows()) {
       const acts = h('div', { class: 'office-mini' });
       if (x.p.phone) acts.append(officeKey('phone', `اتصال ${x.p.name}`, { href: `tel:${phoneDigits(x.p)}` }),
         officeKey('whatsapp', `واتساب ${x.p.name}`, { href: waHref(x.p), target: '_blank' }));
-      const row = repRow(x.p.name, `${partyTrade(x.p)} • ${x.days === null ? 'بلا دفعة بعد' : `آخر دفعة من ${x.days} يوم`}`, x.l.balance, acts);
+      const row = repRow(x.p.name, `${partyTrade(x.p)} • ${x.days === null ? 'بلا دفعة بعد' : `آخر دفعة من ${x.days} يوم`}`, x.l.balance, acts, true);
       row.querySelector('.office-rep-main').addEventListener('click', () => { location.hash = `#/office-party/${x.p.id}`; });
       stale.append(row);
     }
@@ -1407,12 +1415,12 @@ route(/^\/office-reports$/, async () => {
     section('باقي بلا دفعة من 30 يوم', stale);
     const pays = periodPays();
     const paysCard = h('div', { class: 'card' });
-    for (const t of pays.slice(0, 30)) {
-      paysCard.append(repRow(live.find((p) => p.id === t.partyId)?.name || 'طرف',
-        [t.date, METHOD_AR[t.method], pn[t.projectId]].filter(Boolean).join(' • '), t.amount));
+    for (const e of pays.slice(0, 30)) {
+      paysCard.append(repRow(live.find((p) => p.id === e.officePartyId)?.name || 'طرف',
+        [e.date, METHOD_AR[e.method], e.description].filter(Boolean).join(' • '), e.amount));
     }
     if (!pays.length) paysCard.append(h('div', { class: 'empty' }, 'لا توجد دفعات في الفترة.'));
-    section(`دفعات الفترة (${money(pays.reduce((s, t) => s + t.amount, 0))})`, paysCard);
+    section(`دفعات الفترة (${money(pays.reduce((s, e) => s + e.amount, 0))})`, paysCard);
   };
   period.addEventListener('change', draw);
   const printBtn = shareKey('print', 'طباعة', 'التقرير', 'طباعة تقرير Elshall Office');
@@ -1434,7 +1442,7 @@ route(/^\/office-reports$/, async () => {
   const csvBtn = officeKey('download', 'تنزيل CSV حسابات الأطراف');
   csvBtn.addEventListener('click', () => {
     const esc = (x) => `"${String(x ?? '').replace(/"/g, '""')}"`;
-    const lines = [['الاسم', 'المهنة', 'الفون', 'المستحق', 'المدفوع', 'الباقي', 'آخر دفعة'].join(','),
+    const lines = [['الاسم', 'التصنيف', 'الفون', 'المستحق', 'المدفوع', 'الباقي', 'آخر دفعة'].join(','),
       ...rows.map((x) => [x.p.name, partyTrade(x.p), x.p.phone || '', (x.l.due / 100).toFixed(2), (x.l.paid / 100).toFixed(2), (x.l.balance / 100).toFixed(2), x.lastPay].map(esc).join(','))];
     saveBlob(new Blob(['\ufeff' + lines.join('\n')], { type: 'text/csv;charset=utf-8' }), 'Elshall-Office.csv');
     toast('نزّل CSV حسابات الأطراف');
@@ -1445,34 +1453,33 @@ route(/^\/office-reports$/, async () => {
   return { title: 'Elshall Office', view: v };
 });
 route(/^\/office-party\/(.+)$/, async (m) => {
-  const p = await repo.get('parties', m[1]);
-  if (!p) return { title: 'غير موجود', view: h('div', { class: 'empty' }, 'الطرف غير موجود.') };
-  const [txs, projects, items, allAtts] = await Promise.all([repo.list('transactions'), repo.list('projects'), repo.list('items'), repo.list('attachments')]);
-  const l = partyLedger(txs, p.id);
-  const pn = Object.fromEntries(projects.map((x) => [x.id, x.name]));
-  const iname = Object.fromEntries(items.map((x) => [x.id, x.name]));
-  const mine = txs.filter((t) => t.partyId === p.id && !t.archived).sort((a, b) => (b.date || '').localeCompare(a.date || ''));
-  const pays = mine.filter((t) => TX_TYPES[t.type]?.kind === 'payment');
-  const dues = mine.filter((t) => TX_TYPES[t.type]?.kind !== 'payment');
-  const projNames = [...new Set(mine.map((t) => pn[t.projectId]).filter(Boolean))];
+  const p = await repo.get('officeParties', m[1]);
+  if (!p || p.archived) return { title: 'غير موجود', view: h('div', { class: 'empty' }, 'الطرف غير موجود.') };
+  const [entries, allAtts] = await Promise.all([repo.list('officeEntries'), repo.list('attachments')]);
+  const l = officeLedger(entries, p.id);
+  const mine = entries.filter((e) => e.officePartyId === p.id && !e.archived)
+    .sort((a, b) => (b.date || '').localeCompare(a.date || '') || String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+  const pays = mine.filter((e) => e.kind === 'payment');
+  const dues = mine.filter((e) => e.kind === 'due');
   const v = h('div');
   v.append(h('div', { class: 'card office-card' },
     h('div', { class: 'office-name big' }, p.name, h('span', { class: 'office-chip' }, partyTrade(p))),
-    h('div', { class: 'sub' }, [KIND_AR[p.kind] || 'أخرى', p.phone, projNames.join('، ')].filter(Boolean).join(' • ')),
+    h('div', { class: 'sub' }, [KIND_AR[p.kind] || 'أخرى', p.phone].filter(Boolean).join(' • ')),
     p.notes ? h('div', { class: 'sub' }, p.notes) : null,
     h('div', { class: 'row' }, h('span', { class: 'k' }, 'المستحق له'), h('span', { class: 'num' }, money(l.due))),
     h('div', { class: 'row' }, h('span', { class: 'k' }, 'المدفوع له'), h('span', { class: 'num' }, money(l.paid))),
-    h('div', { class: 'row' }, h('span', { class: 'k' }, l.balance < 0 ? 'مدفوع زيادة' : 'الباقي له'), h('span', { class: 'num big' }, money(Math.abs(l.balance)))),
-    pays[0] ? h('div', { class: 'row' }, h('span', { class: 'k' }, 'آخر دفعة'), h('span', { class: 'num' }, `${pays[0].date || ''} • ${money(txNet(pays[0]))}`)) : null));
+    h('div', { class: 'row' }, h('span', { class: 'k' }, balanceLabel(l.balance)), balanceEl(l.balance, 'big')),
+    pays[0] ? h('div', { class: 'row' }, h('span', { class: 'k' }, 'آخر دفعة'), h('span', { class: 'num' }, `${pays[0].date || ''} • ${money(pays[0].amount)}`)) : null));
   const acts = h('div', { class: 'office-keys' },
-    officeKey('plus', 'دفعة جديدة', { href: `#/office-payment/${p.id}`, cls: 'pri' }));
+    officeKey('plus', 'واصل منه / مستحق جديد', { href: `#/office-entry/${p.id}?kind=due`, cls: 'pri' }),
+    officeKey('wallet', 'دفعة جديدة', { href: `#/office-entry/${p.id}?kind=payment` }));
   if (p.phone) acts.append(officeKey('phone', `اتصال ${p.name}`, { href: `tel:${phoneDigits(p)}` }),
     officeKey('whatsapp', `واتساب ${p.name}`, { href: waHref(p), target: '_blank' }));
-  acts.append(officeKey('edit', 'تعديل بيانات الطرف', { href: `#/party-form/${p.id}?office=1` }));
+  acts.append(officeKey('edit', 'تعديل بيانات الطرف', { href: `#/office-party-form/${p.id}` }));
   v.append(acts);
-  // صور فواتير الطرف (مورد أو غيره) في كارت الطرف فقط: كاميرا أو تحميل،
+  // صور فواتير الطرف في كارت دفتر المكتب فقط: كاميرا أو تحميل،
   // معرض، وطباعة/واتساب/PDF من الكارت — لا تظهر ولا تُطبع مع كشف العميل أبدًا.
-  let partyAtts = allAtts.filter((a) => a.partyId === p.id && a.partyInvoice && !a.archived)
+  let partyAtts = allAtts.filter((a) => a.officePartyId === p.id && a.partyInvoice && a.internalOffice && !a.archived)
     .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
   const gallery = h('div', { class: 'party-gallery' });
   const attDocs = () => partyAtts.map((a) => ({ id: a.id, name: a.name || 'صورة فاتورة', mime: a.mime || a.blob?.type || '',
@@ -1532,7 +1539,7 @@ route(/^\/office-party\/(.+)$/, async (m) => {
       const ok = file.type.startsWith('image/') || file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
       if (!ok) { toast(`«${file.name}» ليس صورة ولا PDF`); continue; }
       if (file.size > 25 * 1048576) { toast(`«${file.name}» أكبر من 25 MB`); continue; }
-      const att = await repo.put('attachments', { id: newId(), partyId: p.id, partyInvoice: true,
+      const att = await repo.put('attachments', { id: newId(), officePartyId: p.id, partyInvoice: true,
         internalOffice: true, name: file.name, mime: file.type, blob: file, createdAt: new Date().toISOString() });
       partyAtts.unshift(att); added++;
     }
@@ -1569,44 +1576,61 @@ route(/^\/office-party\/(.+)$/, async (m) => {
       camIn, upIn, gallery,
       h('div', { class: 'share-keys office-share' }, printBtn, pdfBtn, waBtn)));
   drawGallery();
-  const line = (t) => h('a', { class: 'item', href: `#/tx/${t.id}` },
-    h('div', {}, h('div', {}, t.description || typeLabel(t.type)),
-      h('div', { class: 'sub' }, [t.date, typeLabel(t.type), pn[t.projectId], iname[t.itemId],
-        METHOD_AR[t.method], t.paymentStatus === 'paid' ? 'مدفوع' : t.paymentStatus === 'credit' ? 'آجل' : ''].filter(Boolean).join(' • '))),
-    h('div', { class: 'num' }, money(txNet(t))));
-  v.append(h('h2', {}, 'الدفعات'));
+  const line = (e) => h('a', { class: 'item', href: `#/office-entry/${p.id}/${e.id}` },
+    h('div', {}, h('div', {}, e.description || (e.kind === 'payment' ? 'دفعة' : 'واصل منه')),
+      h('div', { class: 'sub' }, [e.date, e.kind === 'payment' ? METHOD_AR[e.method] : ''].filter(Boolean).join(' • '))),
+    h('div', { class: 'num' }, money(e.amount)));
+  v.append(h('h2', {}, 'اللي واصل منه'));
+  const dc = h('div', { class: 'card' });
+  if (!dues.length) dc.append(h('div', { class: 'empty' }, 'لا يوجد واصل مسجل بعد.'));
+  for (const e of dues) dc.append(line(e));
+  v.append(dc, h('h2', {}, 'الدفعات'));
   const pc = h('div', { class: 'card' });
   if (!pays.length) pc.append(h('div', { class: 'empty' }, 'لا توجد دفعات بعد.'));
-  for (const t of pays) pc.append(line(t));
-  v.append(pc, h('h2', {}, 'المستحقات والحركات'));
-  const dc = h('div', { class: 'card' });
-  if (!dues.length) dc.append(h('div', { class: 'empty' }, 'لا توجد مستحقات بعد.'));
-  for (const t of dues) dc.append(line(t));
-  v.append(dc);
+  for (const e of pays) pc.append(line(e));
+  v.append(pc);
   return { title: p.name, view: v };
 });
-route(/^\/office-payment\/(.+)$/, async (m) => {
-  const p = await repo.get('parties', m[1]);
-  if (!p) return { title: 'غير موجود', view: h('div', { class: 'empty' }, 'الطرف غير موجود.') };
-  const projects = (await repo.list('projects')).filter((x) => !x.archived);
-  const amount = h('input', { inputmode: 'decimal', lang: 'en', dir: 'ltr', placeholder: '0' });
-  const date = h('input', { type: 'date', value: today() });
-  const method = select(Object.entries(METHOD_AR), 'cash');
-  const project = select([['', 'حساب عام بالمكتب'], ...projects.map((x) => [x.id, x.name])], '');
-  const desc = h('input', { value: `دفعة إلى ${p.name}` });
-  const save = officeKey('check', 'حفظ الدفعة', { cls: 'pri office-save' });
+route(/^\/office-entry\/([^/]+)(?:\/(.+))?$/, async (m, query) => {
+  const p = await repo.get('officeParties', m[1]);
+  if (!p || p.archived) return { title: 'غير موجود', view: h('div', { class: 'empty' }, 'الطرف غير موجود.') };
+  const existing = m[2] ? await repo.get('officeEntries', m[2]) : null;
+  if (m[2] && (!existing || existing.officePartyId !== p.id || existing.archived)) {
+    return { title: 'غير موجود', view: h('div', { class: 'empty' }, 'القيد غير موجود.') };
+  }
+  const kind = select([['due', 'واصل منه / مستحق له'], ['payment', 'دفعة له']],
+    existing?.kind || (query?.get('kind') === 'payment' ? 'payment' : 'due'));
+  const amount = h('input', { inputmode: 'decimal', lang: 'en', dir: 'ltr', placeholder: '0',
+    value: existing ? String(existing.amount / 100) : '' });
+  const date = h('input', { type: 'date', lang: 'en', dir: 'ltr', value: existing?.date || today() });
+  const method = select(Object.entries(METHOD_AR), existing?.method || 'cash');
+  const methodField = field('طريقة الدفع', method);
+  const desc = h('input', { value: existing?.description || '', placeholder: 'بيان اختياري' });
+  const syncMethod = () => { methodField.style.display = kind.value === 'payment' ? '' : 'none'; };
+  kind.addEventListener('change', syncMethod); syncMethod();
+  const save = officeKey('check', 'حفظ القيد', { cls: 'pri office-save' });
   save.addEventListener('click', () => guard(save, async () => {
     const piasters = toPiasters(amount.value);
-    if (!(piasters > 0)) throw new Error('أدخل مبلغ الدفعة');
-    await repo.put('transactions', { id: newId(), type: 'contractor_payment', partyId: p.id,
-      projectId: project.value || '', amount: piasters, date: date.value || today(),
-      method: method.value, description: desc.value.trim() || `دفعة إلى ${p.name}`, internalOffice: true });
-    toast('تم حفظ الدفعة'); location.hash = `#/office-party/${p.id}`;
+    if (!(piasters > 0)) throw new Error('أدخل المبلغ');
+    await repo.put('officeEntries', { ...(existing || {}), id: existing?.id || newId(), officePartyId: p.id,
+      kind: kind.value, amount: piasters, date: date.value || today(),
+      method: kind.value === 'payment' ? method.value : '',
+      description: desc.value.trim() });
+    toast('تم حفظ القيد'); location.hash = `#/office-party/${p.id}`;
   }));
   const v = h('div', {},
-    field('المبلغ', amount), field('التاريخ', date), field('طريقة الدفع', method),
-    field('المشروع (اختياري)', project), field('بيان / ملاحظة الدفعة', desc), save);
-  return { title: 'دفعة جديدة', view: v };
+    field('النوع', kind), field('المبلغ', amount), field('التاريخ', date), methodField,
+    field('بيان / ملاحظة', desc), save);
+  if (existing) {
+    const archive = officeKey('x', 'أرشفة القيد', { cls: 'bad office-save' });
+    archive.addEventListener('click', () => guard(archive, async () => {
+      if (!confirm('أرشفة القيد ده؟ يخرج من حساب الدفتر ولا يُحذف نهائيًا.')) return;
+      await repo.archive('officeEntries', existing.id);
+      toast('تمت أرشفة القيد'); location.hash = `#/office-party/${p.id}`;
+    }));
+    v.append(archive);
+  }
+  return { title: existing ? 'تعديل قيد' : kind.value === 'payment' ? 'دفعة جديدة' : 'واصل جديد', view: v };
 });
 
 // ---------- الإعدادات والنسخ الاحتياطي ----------
@@ -1866,7 +1890,7 @@ function drivePanel() {
     kids.push(h('div', { class: 'drive-candidate' },
       h('b', {}, 'معاينة الاستعادة'),
       h('small', { dir: 'ltr' }, driveCandidate.name),
-      h('span', {}, `${p.projects} مشروع · ${p.transactions} حركة · ${p.parties} طرف · ${p.attachments} صورة/مرفق · ${p.statements} كشف مقفول`),
+      h('span', {}, `${p.projects} مشروع · ${p.transactions} حركة · ${p.parties} طرف · ${p.officeParties || 0} طرف مكتب · ${p.officeEntries || 0} قيد مكتب · ${p.attachments} صورة/مرفق · ${p.statements} كشف مقفول`),
       p.exportedAt && h('span', {}, 'تاريخ النسخة: ' + fmtAt(p.exportedAt)),
       h('span', {}, 'قبل الاستبدال هتترفع نسخة أمان من بياناتك الحالية على Drive؛ لو فشلت تتوقف الاستعادة.'),
       h('div', { class: 'drive-actions' }, confirmBtn, cancelBtn)));

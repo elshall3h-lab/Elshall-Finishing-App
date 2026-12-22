@@ -72,6 +72,7 @@ export function previewSnapshot(snap) {
     exportedAt: snap.exportedAt || '',
     projects: n('projects'), transactions: n('transactions'), parties: n('parties'),
     items: n('items'), statements: n('statements'), attachments: n('attachments'),
+    officeParties: n('officeParties'), officeEntries: n('officeEntries'),
   };
 }
 

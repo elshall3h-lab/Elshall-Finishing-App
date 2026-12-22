@@ -2,7 +2,7 @@
 // ينتظر ضغطة «تحديث» في الشارة تحت العنوان ولا يفعّل نفسه صامتًا
 // (قاعدة محمد 22 ديسمبر 2026). البيانات نفسها في IndexedDB وليست هنا.
 // رقم الكاش يتزامن مع APP_VERSION في src/ui/app.js وشارة index.html.
-const CACHE = 'finishing-shell-iphone-v35';
+const CACHE = 'finishing-shell-iphone-v36';
 const FILES = [
   './', './index.html', './styles.css', './manifest.webmanifest',
   './src/ui/app.js', './src/ui/camera.js', './src/ui/vendor/scanic.js', './src/ui/vendor/pdf.min.mjs', './src/ui/vendor/pdf.worker.min.mjs', './src/drive.js', './src/ui/txform.js', './src/ui/statement.js', './src/ui/report.js', './src/ui/help.js',
@@ -18,13 +18,8 @@ const FILES = [
 ];
 self.addEventListener('install', (e) => {
   // النسخة الجديدة تتحمّل كاملة وتنتظر، والشارة تعرض «تحديث» مكان
-  // الرقم لحد ما يضغطها محمد. استثناء انتقالي واحد: v33 اللي قبل
-  // الشارة ما عندهاش زرار يضغطه، فوصول v35 منها يفعّل فورًا زي كل
-  // تحديثاته اللي فاتت (قفل وفتح)، والانتظار يبدأ من النسخة اللي بعدها.
-  // سطر الانتقال ده يتشال في v35.
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES))
-    .then(() => caches.keys())
-    .then((ks) => { if (ks.includes('finishing-shell-iphone-v33')) return self.skipWaiting(); }));
+  // الرقم لحد ما يضغطها محمد.
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES)));
 });
 self.addEventListener('message', (e) => {
   if (e.data && e.data.type === 'SKIP_WAITING') self.skipWaiting();

@@ -33,6 +33,15 @@ export class Repo {
   }
 
   validate(storeName, rec) {
+    if (storeName === 'officeParties' && !String(rec.name || '').trim()) {
+      throw new Error('أدخل اسم الطرف');
+    }
+    if (storeName === 'officeEntries') {
+      if (!rec.officePartyId) throw new Error('كل قيد في Elshall Office يجب أن يرتبط بطرف المكتب');
+      if (!['due', 'payment'].includes(rec.kind)) throw new Error('نوع قيد Elshall Office غير معروف');
+      if (!Number.isInteger(rec.amount) || rec.amount <= 0) throw new Error('مبلغ القيد يجب أن يكون بالقروش وأكبر من صفر');
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(rec.date || '')) throw new Error('تاريخ القيد غير صحيح');
+    }
     if (storeName === 'transactions') {
       if (!TX_TYPES[rec.type]) throw new Error('نوع الحركة غير معروف');
       if (!rec.projectId) throw new Error('كل حركة يجب أن ترتبط بمشروع');

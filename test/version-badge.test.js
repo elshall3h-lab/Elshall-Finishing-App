@@ -35,9 +35,8 @@ test('«تحديث» تاخد مكان الرقم، والضغطة تفعّل ا
 
 test('لا تفعيل صامت ولا إعادة تحميل إلا بضغطة «تحديث»', () => {
   const install = sw.match(/addEventListener\('install'[\s\S]*?\}\);/)?.[0] || '';
-  // التفعيل الفوري في التثبيت مشروط حصرًا بالانتقال من v33 قبل الشارة
-  assert.match(install, /if \(ks\.includes\('finishing-shell-iphone-v33'\)\) return self\.skipWaiting\(\);/);
-  assert.equal((install.match(/self\.skipWaiting\(\)/g) || []).length, 1);
+  // من v36 لا استثناء انتقالي: التثبيت لا يفعّل نفسه أبدًا
+  assert.doesNotMatch(install, /self\.skipWaiting\(\)/);
   assert.match(sw, /e\.data\.type === 'SKIP_WAITING'\) self\.skipWaiting\(\)/);
   assert.match(app, /if \(updateRequested\) \{/);
   assert.match(app, /waitingWorker = null; paintVersionBadge\(false\);/);

@@ -40,8 +40,12 @@ export const STORES = {
   projects:     { indexes: ['status'] },
   items:        { indexes: ['archived'] },
   parties:      { indexes: ['kind'] },
+  // دفتر Elshall Office المستقل: أطرافه وقيوده اليدوية فقط،
+  // لا يقرأ حركات المشروع ولا كشف العميل ولا بوابة الأطراف.
+  officeParties:{ indexes: ['kind'] },
+  officeEntries:{ indexes: ['officePartyId', 'date', 'kind'] },
   transactions: { indexes: ['projectId', 'itemId', 'partyId', 'date'] },
-  attachments:  { indexes: ['transactionId', 'projectId'] },
+  attachments:  { indexes: ['transactionId', 'projectId', 'officePartyId'] },
   estimates:    { indexes: ['projectId'] },
   feeSettings:  { indexes: ['projectId'] },
   statements:   { indexes: ['projectId'] },
@@ -49,4 +53,4 @@ export const STORES = {
   meta:         { indexes: [] },
 };
 
-export const DB_VERSION = 1;
+export const DB_VERSION = 2; // v36: إضافة مخزني دفتر Elshall Office فقط، بلا تحويل بيانات قديمة

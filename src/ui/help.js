@@ -45,6 +45,14 @@ export const HELP_SECTIONS = [
     ],
   },
   {
+    id: 'office', title: 'Elshall Office', icon: '🔒',
+    points: [
+      'دفتر مستقل تمامًا لحسابات المكتب الجارية مع الموردين والصنايعية والمقاولين، حتى لو اشتغلوا في مشاريع أخرى.',
+      'لا يسحب ولا يحوّل حسابات كشف مشروع ولا بوابة الأطراف. تضيف الطرف بنفسك، وتحط اللي واصل منه والدفعات يدويًا، والمستحق والمدفوع والباقي من قيودك دي فقط.',
+      'صور فواتير الطرف في كارت الدفتر فقط، ولا تظهر ولا تُطبع مع كشف العميل.',
+    ],
+  },
+  {
     id: 'preview', title: 'بروفـة الكشف', icon: '👁️',
     points: [
       'البروفـة هي الكشف كما سيصل للعميل بالضبط: كل بند بتفاصيله ومجموعه، ثم إجمالي البنود والمحصَّل وصافي المستحق.',
@@ -93,6 +101,7 @@ export function helpSectionForPath(path = '/') {
   if (path.startsWith('/reports')) return 'reports';
   if (path.startsWith('/tx')) return 'movement';
   if (path.startsWith('/items') || path.startsWith('/item')) return 'items';
+  if (path.startsWith('/office')) return 'office';
   if (path.startsWith('/parties') || path.startsWith('/party')) return 'parties';
   if (path.startsWith('/settings')) return 'settings';
   if (path.startsWith('/project')) return 'projects';
