@@ -193,7 +193,7 @@ export function statementShareText(st) {
 // الزمني، وبلا تكرار. كاميرا الشال تحفظ الأصل والمصححة معًا؛ للطباعة
 // نأخذ المصححة فقط حتى لا تتكرر الفاتورة، والأصل يفضل محفوظًا في الحركة.
 export function collectStatementDocuments(transactions = [], attachments = [], items = []) {
-  const byId = new Map((attachments || []).filter(Boolean).map((a) => [a.id, a]));
+  const byId = new Map((attachments || []).filter((a) => a && !a.internalOffice && !a.partyInvoice).map((a) => [a.id, a])); // صور فواتير كارت الطرف داخلية: لا تظهر ولا تُطبع مع كشف العميل أبدًا
   const itemById = new Map((items || []).filter(Boolean).map((i) => [i.id, i]));
   const seen = new Set();
   const docs = [];
@@ -289,7 +289,7 @@ async function decodeDocumentImage(blob) {
 // صفحات المستندات المرفقة بعد صفحات الكشف: صورة كاملة في صفحة A4 بعنوانها،
 // وصفحات PDF المرفق تُرسم محليًا بـPDF.js (يُحمَّل كسولًا عند الحاجة فقط).
 // أي مستند يتعذر رسمه تخرج له صفحة تنبيه باسمه بدل ما يختفي بصمت.
-async function documentPageCanvases(documents, W, H, M) {
+async function documentPageCanvases(documents, W, H, M, heading = 'المستندات المرفقة') {
   const canvases = [];
   const makePage = (doc, sub = '') => {
     const c = document.createElement('canvas'); c.width = W; c.height = H;
@@ -297,7 +297,7 @@ async function documentPageCanvases(documents, W, H, M) {
     x.fillStyle = '#ffffff'; x.fillRect(0, 0, W, H);
     x.fillStyle = '#221a08'; x.textAlign = 'center';
     x.font = '700 30px Cairo, Tahoma, sans-serif';
-    x.fillText('المستندات المرفقة', W / 2, 58);
+    x.fillText(heading, W / 2, 58);
     x.fillStyle = '#c9a24b'; x.fillRect(M, 72, W - M * 2, 3);
     x.direction = 'rtl'; x.fillStyle = '#4a3a12'; x.font = '700 26px Cairo, Tahoma, sans-serif';
     const title = [doc.caption, sub].filter(Boolean).join(' — ') || doc.name;
@@ -345,9 +345,9 @@ async function documentPageCanvases(documents, W, H, M) {
     } catch {
       const { c, x } = makePage(doc);
       x.fillStyle = '#8a2b1d'; x.font = '700 30px Cairo, Tahoma, sans-serif';
-      x.fillText('تعذّر رسم هذا المستند داخل الكشف', W / 2, 700);
+      x.fillText('تعذّر رسم هذا المستند', W / 2, 700);
       x.fillStyle = '#6b6250'; x.font = '400 26px Cairo, Tahoma, sans-serif';
-      x.fillText('افتحه من حركته في البرنامج واطبعه من هناك', W / 2, 760);
+      x.fillText('افتحه من مكانه في البرنامج واطبعه من هناك', W / 2, 760);
       canvases.push(c);
     }
   }
@@ -622,6 +622,10 @@ export async function statementPdfBlob(st, documents = []) {
     x.fillText(`صفحة ${pages.length + i + 1} من ${pages.length + docCanvases.length}`, W / 2, H - 42);
     images.push(c);
   });
+  return canvasesPdfBlob(images, W, H);
+}
+
+async function canvasesPdfBlob(images, W, H) {
   const totalPages = images.length;
 
   const jpegImages = [];
@@ -661,4 +665,19 @@ export async function statementPdfBlob(st, documents = []) {
   for (let i = 1; i <= count; i++) str(String(offsets[i]).padStart(10, '0') + ' 00000 n \n');
   str(`trailer\n<< /Size ${count + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`);
   return new Blob(parts, { type: 'application/pdf' });
+}
+
+// صور فواتير الطرف من كارت الطرف فقط: PDF داخلي خاص بالمكتب،
+// لا يدخل كشف العميل ولا يُطبع معه أبدًا.
+export async function partyInvoicesPdfBlob(partyName, documents = []) {
+  try { await document.fonts.load('700 30px Cairo'); await document.fonts.load('400 22px Cairo'); } catch {}
+  const W = 1240, H = 1754, M = 56;
+  const pages = await documentPageCanvases(documents, W, H, M, `صور فواتير ${partyName} — داخلي`);
+  pages.forEach((c, i) => {
+    const x = c.getContext('2d');
+    x.fillStyle = '#6b6250'; x.textAlign = 'center';
+    x.font = '400 24px Cairo, Tahoma, sans-serif';
+    x.fillText(`صفحة ${i + 1} من ${pages.length}`, W / 2, H - 42);
+  });
+  return canvasesPdfBlob(pages, W, H);
 }

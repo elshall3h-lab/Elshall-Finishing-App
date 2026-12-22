@@ -797,3 +797,69 @@ body.cam-open{overflow:hidden}
 #bar #versionBadge.has-update::before{background:linear-gradient(160deg,var(--gold1),var(--gold2) 58%,var(--gold3));
   border-color:var(--gold3);box-shadow:inset 0 1px 0 rgba(255,255,255,.55)}
 @media(max-width:360px){#bar #versionBadge{font-size:10.5px;padding-inline:7px}}
+
+/* بوابة حسابات المكتب الداخلية v35 */
+.office-stats{grid-template-columns:1fr 1fr 1fr}
+.office-stats .stat b{font-size:16px;white-space:nowrap}
+.office-tools{display:grid;grid-template-columns:1.5fr 1fr;gap:8px;margin-bottom:12px}
+.office-tools input,.office-tools select{width:100%;min-height:44px}
+.office-party{align-items:center}
+.office-balance{display:flex;flex-direction:column;align-items:flex-end;gap:2px;flex:none}
+.office-balance small{color:var(--mute);font-size:12px}
+.office-actions{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:12px 0}
+.office-actions .btn{margin:0;text-align:center}
+@media(max-width:360px){.office-stats .stat b{font-size:14px}.office-tools{grid-template-columns:1.25fr 1fr}}
+
+.office-search{margin-bottom:8px}.office-search input{width:100%;min-height:44px}
+.office-tools3{display:grid;grid-template-columns:1fr 1fr 1fr 44px;gap:8px;margin-bottom:12px}
+.office-tools3 select{width:100%;min-height:44px;padding-inline:6px}
+.office-sort-dir{width:44px;min-height:44px;display:grid;place-items:center;font:inherit;font-size:22px;font-weight:800;color:var(--gold1,#e8c877);background:#101216;border:1px solid #454033;border-radius:12px;cursor:pointer}
+.office-main{flex:1;min-width:0;color:inherit;text-decoration:none}
+.office-name{font-weight:800;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.office-name.big{font-size:20px;margin-bottom:4px}
+.office-chip{font-size:12px;font-weight:800;color:#221a08;background:linear-gradient(160deg,var(--gold1),var(--gold2));border-radius:999px;padding:2px 9px}
+.office-mini{display:flex;gap:6px;flex:none}
+.office-mini .mini{width:38px;height:44px;display:grid;place-items:center;border:1px solid #4a4433;border-radius:12px;color:var(--ink);text-decoration:none;font-size:18px}
+.office-mini .mini.wa{color:#35d07f}
+.office-actions4{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:12px 0}
+.office-actions4 .btn{margin:0;padding-inline:2px;text-align:center}
+@media(max-width:360px){.office-tools3{gap:6px}.office-actions4{gap:6px}.office-actions4 .btn{font-size:14px}}
+
+.party-gallery{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin:12px 0}
+.party-photo-wrap{position:relative;min-width:0}
+.party-photo{width:100%;min-height:44px;padding:0;border:1px solid #4a4433;border-radius:14px;background:#171410;color:var(--ink);overflow:hidden;text-align:center}
+.party-thumb{width:100%;height:104px;object-fit:cover;display:block;background:#fff}
+.party-thumb.pdf{display:grid;place-items:center;align-content:center;gap:4px;background:#f5ecd2;color:#4a3a12;font-weight:800}
+.party-photo-name{display:block;padding:6px 6px 0;font-size:12px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.party-photo small{display:block;padding:2px 6px 7px;color:var(--mute);font-size:11px}
+.party-photo-rm{position:absolute;top:6px;inset-inline-start:6px;min-height:36px;padding:4px 8px;background:rgba(20,16,8,.88)}
+@media(max-width:360px){.party-gallery{gap:7px}.party-thumb{height:88px}}
+
+.party-invoice-actions{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.party-invoice-actions .btn{margin:0;min-height:48px;padding:8px 4px;font-size:16px;line-height:1.25}
+.party-gallery .empty{grid-column:1/-1}
+
+/* مفاتيح Elshall Office بلا كلام */
+.office-key{width:44px;height:44px;flex:none;display:grid;place-items:center;border-radius:50%;border:1px solid #4a4433;background:linear-gradient(165deg,#262a33,#171a20);color:#e8c877;text-decoration:none;cursor:pointer;padding:0}
+.office-key svg{width:21px;height:21px;display:block}
+.office-key-img{width:26px;height:26px;display:block}
+.office-key.pri{background:linear-gradient(160deg,var(--gold1),var(--gold2));color:#221a08;border-color:transparent}
+.office-key.bad{color:#ff9a8a}
+.office-key:active{transform:scale(.94)}
+.office-keys{display:flex;gap:10px;margin:12px 0}
+.office-search{display:grid;grid-template-columns:1fr 44px 44px;gap:8px;align-items:center}
+.party-invoice-actions{display:flex;gap:10px}
+.office-share{grid-template-columns:repeat(3,44px);justify-content:start;gap:10px}
+.office-share .share-key-label,.office-share .share-key-sub{display:none}
+.office-share .share-key{min-height:44px;padding:4px;border-radius:50%}
+.office-share .share-key-icon{width:30px;height:30px}
+.party-photo-rm{width:36px;height:36px}
+.party-photo-rm svg{width:16px;height:16px}
+.office-save{margin-top:14px}
+
+.office-rep-row{display:flex;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid #2c2820}
+.office-rep-row:last-child{border-bottom:0}
+.office-rep-main{flex:1;min-width:0;color:inherit;text-decoration:none}
+.office-period{margin-bottom:12px}
+
+.office-invoices .empty{padding:12px 8px}
