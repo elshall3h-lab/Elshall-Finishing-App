@@ -11,6 +11,7 @@ import { formatEGP } from '../core/money.js';
 import { TX_TYPES } from '../core/schema.js';
 import { txGross, txDiscount } from '../core/calc.js';
 import { normalizeUnit, qtyUnitText, formatQtyNumber } from '../core/units.js';
+import { OFFICE_LOGO, OFFICE_LOGO_WATERMARK } from './logo.js';
 
 const isCost = (tx) => TX_TYPES[tx?.type]?.kind === 'cost';
 const clean = (v) => String(v || '').trim();
@@ -295,22 +296,22 @@ async function documentPageCanvases(documents, W, H, M) {
     const x = c.getContext('2d');
     x.fillStyle = '#ffffff'; x.fillRect(0, 0, W, H);
     x.fillStyle = '#221a08'; x.textAlign = 'center';
-    x.font = '700 40px Cairo, Tahoma, sans-serif';
-    x.fillText('المستندات المرفقة', W / 2, 76);
-    x.fillStyle = '#c9a24b'; x.fillRect(M, 96, W - M * 2, 4);
-    x.direction = 'rtl'; x.fillStyle = '#4a3a12'; x.font = '700 34px Cairo, Tahoma, sans-serif';
+    x.font = '700 30px Cairo, Tahoma, sans-serif';
+    x.fillText('المستندات المرفقة', W / 2, 58);
+    x.fillStyle = '#c9a24b'; x.fillRect(M, 72, W - M * 2, 3);
+    x.direction = 'rtl'; x.fillStyle = '#4a3a12'; x.font = '700 26px Cairo, Tahoma, sans-serif';
     const title = [doc.caption, sub].filter(Boolean).join(' — ') || doc.name;
     wrapText(x, title, W - M * 2).slice(0, 2)
-      .forEach((line, i) => x.fillText(line, W / 2, 148 + i * 44));
-    x.fillStyle = '#6b6250'; x.font = '400 28px Cairo, Tahoma, sans-serif';
-    x.fillText(doc.name, W / 2, 240);
+      .forEach((line, i) => x.fillText(line, W / 2, 112 + i * 34));
+    x.fillStyle = '#6b6250'; x.font = '400 22px Cairo, Tahoma, sans-serif';
+    x.fillText(doc.name, W / 2, 182);
     return { c, x };
   };
   const fitDraw = (x, source, sw, sh) => {
-    const boxW = W - M * 2, boxH = H - 270 - 90;
+    const boxW = W - M * 2, boxH = H - 200 - 70;
     const scale = Math.min(boxW / sw, boxH / sh);
     const dw = Math.round(sw * scale), dh = Math.round(sh * scale);
-    x.drawImage(source, Math.round((W - dw) / 2), 270 + Math.round((boxH - dh) / 2), dw, dh);
+    x.drawImage(source, Math.round((W - dw) / 2), 200 + Math.round((boxH - dh) / 2), dw, dh);
   };
   for (const doc of documents || []) {
     try {
@@ -328,7 +329,7 @@ async function documentPageCanvases(documents, W, H, M) {
         for (let n = 1; n <= pdf.numPages; n++) {
           const page = await pdf.getPage(n);
           const base = page.getViewport({ scale: 1 });
-          const scale = Math.min(1080 / base.width, 1394 / base.height);
+          const scale = Math.min(1128 / base.width, 1484 / base.height);
           const viewport = page.getViewport({ scale });
           const src = document.createElement('canvas');
           src.width = Math.ceil(viewport.width); src.height = Math.ceil(viewport.height);
@@ -343,9 +344,9 @@ async function documentPageCanvases(documents, W, H, M) {
       }
     } catch {
       const { c, x } = makePage(doc);
-      x.fillStyle = '#8a2b1d'; x.font = '700 38px Cairo, Tahoma, sans-serif';
+      x.fillStyle = '#8a2b1d'; x.font = '700 30px Cairo, Tahoma, sans-serif';
       x.fillText('تعذّر رسم هذا المستند داخل الكشف', W / 2, 700);
-      x.fillStyle = '#6b6250'; x.font = '400 32px Cairo, Tahoma, sans-serif';
+      x.fillStyle = '#6b6250'; x.font = '400 26px Cairo, Tahoma, sans-serif';
       x.fillText('افتحه من حركته في البرنامج واطبعه من هناك', W / 2, 760);
       canvases.push(c);
     }
@@ -357,18 +358,24 @@ async function documentPageCanvases(documents, W, H, M) {
 // ثم تضمين الصور في PDF حقيقي متعدد الصفحات عند الحاجة.
 export async function statementPdfBlob(st, documents = []) {
   try {
-    await document.fonts.load('700 64px Cairo');
-    await document.fonts.load('700 38px Cairo');
-    await document.fonts.load('400 34px Cairo');
+    await document.fonts.load('700 34px Cairo');
+    await document.fonts.load('700 28px Cairo');
+    await document.fonts.load('400 26px Cairo');
   } catch {}
   // شعار مكتب الشال في ترويسة الكشف المطبوع؛ لو فشل تحميله يخرج الكشف بدونه.
-  const logo = await new Promise((res) => {
+  const loadImg = (src) => new Promise((res) => {
     const img = new Image();
     img.onload = () => res(img);
     img.onerror = () => res(null);
-    img.src = 'icons/icon-512.png';
+    img.src = src;
   });
-  const W = 1240, H = 1754, M = 80;
+  // لوجو مكتب الشال الجديد للغلاف والترويسة، ونسخته الشفافة علامة مائية
+  // خفيفة خلف صفحات الكشف؛ لو فشل تحميل أيٍّ منهما يخرج الكشف بدونه.
+  const [logo, watermark] = await Promise.all([
+    loadImg(OFFICE_LOGO),
+    loadImg(OFFICE_LOGO_WATERMARK),
+  ]);
+  const W = 1240, H = 1754, M = 56;
   const docCanvases = await documentPageCanvases(documents, W, H, M);
   const blocks = [];
 
@@ -376,46 +383,45 @@ export async function statementPdfBlob(st, documents = []) {
   if (st.client) info.push(['العميل', st.client]);
   if (st.address) info.push(['العنوان', st.address]);
   info.push(['التاريخ', st.date]);
-  blocks.push({ kind: 'info', rows: info, height: info.length * 64 + 20 });
 
   for (const group of st.groups || []) {
-    blocks.push({ kind: 'group', text: group.name, height: 72 });
-    blocks.push({ kind: 'tableHead', height: 56 });
+    blocks.push({ kind: 'group', text: group.name, height: 52 });
+    blocks.push({ kind: 'tableHead', height: 42 });
     for (const r of group.rows) blocks.push({ kind: 'detail', row: r });
     if (group.discount > 0) {
       // سطور قبل الخصم/خصم/بعد الخصم لا تنفصل عن بعضها بين الصفحات.
-      blocks.push({ kind: 'subtotal', text: `مجموع ${group.name} قبل الخصم`, amount: group.grossSubtotal, height: 70, keepWithNext: 150 });
-      blocks.push({ kind: 'subtotal', text: `خصم ${group.name}`, amount: -group.discount, height: 70, discount: true, keepWithNext: 80 });
-      blocks.push({ kind: 'subtotal', text: `مجموع ${group.name} بعد الخصم`, amount: group.subtotal, height: 70 });
+      blocks.push({ kind: 'subtotal', text: `مجموع ${group.name} قبل الخصم`, amount: group.grossSubtotal, height: 50, keepWithNext: 104 });
+      blocks.push({ kind: 'subtotal', text: `خصم ${group.name}`, amount: -group.discount, height: 50, discount: true, keepWithNext: 56 });
+      blocks.push({ kind: 'subtotal', text: `مجموع ${group.name} بعد الخصم`, amount: group.subtotal, height: 50 });
     } else {
-      blocks.push({ kind: 'subtotal', text: `مجموع ${group.name}`, amount: group.subtotal, height: 70 });
+      blocks.push({ kind: 'subtotal', text: `مجموع ${group.name}`, amount: group.subtotal, height: 50 });
     }
   }
   // سطور الملخص كتل منفصلة تتدفق بين الصفحات بدل كتلة واحدة تقفز لصفحة
   // فارغة، والمحصَّل لا ينفصل عن صافي المستحق.
-  blocks.push({ kind: 'spacer', height: 16 });
+  blocks.push({ kind: 'spacer', height: 10 });
   for (const [label, value] of st.rows) {
-    blocks.push({ kind: 'totalRow', label, value, height: 74,
-      keepWithNext: label === 'المحصَّل' ? 74 : 0 });
+    blocks.push({ kind: 'totalRow', label, value, height: 52,
+      keepWithNext: label === 'المحصَّل' ? 52 : 0 });
   }
 
   const measureCanvas = document.createElement('canvas');
   const mx = measureCanvas.getContext('2d');
-  mx.font = '400 34px Cairo, Tahoma, sans-serif';
+  mx.font = '400 26px Cairo, Tahoma, sans-serif';
   for (const block of blocks) {
     if (block.kind === 'detail') {
-      block.descLines = wrapText(mx, block.row.desc, 320);
-      block.height = Math.max(68, block.descLines.length * 44 + 24);
+      block.descLines = wrapText(mx, block.row.desc, 350);
+      block.height = Math.max(48, block.descLines.length * 34 + 16);
     }
   }
 
-  const pages = [];
+  const pages = [[{ kind: 'cover', rows: info, height: 0 }]];
   let page = [];
   let used = 0;
-  const pageCapacity = H - 380 - 110;
+  const pageCapacity = H - 262 - 84;
   for (const block of blocks) {
     const keepWithNext = (block.kind === 'group' || block.kind === 'tableHead')
-      ? 150 : (block.keepWithNext || 0);
+      ? 104 : (block.keepWithNext || 0);
     if (page.length && used + block.height + keepWithNext > pageCapacity) {
       pages.push(page);
       page = [];
@@ -424,7 +430,7 @@ export async function statementPdfBlob(st, documents = []) {
     page.push(block);
     used += block.height;
   }
-  if (page.length || !pages.length) pages.push(page);
+  if (page.length) pages.push(page);
 
   const images = [];
   pages.forEach((chunk, pageIndex) => {
@@ -432,25 +438,113 @@ export async function statementPdfBlob(st, documents = []) {
     const x = c.getContext('2d');
     // ترويسة طباعة اقتصادية: ورق أبيض، لوجو متوسط، خط ذهبي رفيع — بلا مساحات حبر كبيرة.
     x.fillStyle = '#ffffff'; x.fillRect(0, 0, W, H);
-    if (logo) {
-      const s = 150, lx = W / 2 - s / 2, ly = 34, r = 24;
-      x.save();
-      x.beginPath(); x.roundRect(lx, ly, s, s, r); x.clip();
-      x.drawImage(logo, lx, ly, s, s);
-      x.restore();
+    if (chunk[0]?.kind === 'cover') {
+      // غلاف ملف المشروع: صفحة أولى مستقلة بتخطيط محترم، والتفاصيل من الصفحة التالية.
+      const rows = chunk[0].rows;
+      const project = rows.find(([l]) => l === 'المشروع')?.[1] || '';
+      const rest = rows.filter(([l]) => l !== 'المشروع');
+      // إطار مزدوج رفيع بزوايا ذهبية
       x.strokeStyle = '#c9a24b'; x.lineWidth = 3;
-      x.beginPath(); x.roundRect(lx, ly, s, s, r); x.stroke();
+      x.strokeRect(42, 42, W - 84, H - 84);
+      x.strokeStyle = '#e7dcbd'; x.lineWidth = 1;
+      x.strokeRect(56, 56, W - 112, H - 112);
+      x.fillStyle = '#c9a24b';
+      for (const [cx, cy] of [[42, 42], [W - 42, 42], [42, H - 42], [W - 42, H - 42]]) {
+        x.save(); x.translate(cx, cy); x.rotate(Math.PI / 4);
+        x.fillRect(-9, -9, 18, 18); x.restore();
+      }
+      // علامة مائية كبيرة خفيفة جدًا خلف محتوى الغلاف
+      if (watermark) {
+        const s = 980;
+        x.save(); x.globalAlpha = 0.045;
+        x.drawImage(watermark, W / 2 - s / 2, H / 2 - s / 2 + 180, s, s);
+        x.restore();
+      }
+      x.textAlign = 'center';
+      x.fillStyle = '#8a6d1f';
+      x.font = '700 25px Cairo, Tahoma, sans-serif';
+      x.fillText('مـلـف مـشـروع تـشـطـيـب', W / 2, 150);
+      if (logo) {
+        // اللوجو نفسه يحمل اسم المكتب و«م / محمد الشال» فلا يتكرر الاسم تحته
+        const s = 400;
+        x.drawImage(logo, W / 2 - s / 2, 180, s, s);
+      }
+      // فاصل ذهبي بمعيّن في الوسط
+      x.strokeStyle = '#c9a24b'; x.lineWidth = 2;
+      x.beginPath(); x.moveTo(W / 2 - 240, 625); x.lineTo(W / 2 - 26, 625); x.stroke();
+      x.beginPath(); x.moveTo(W / 2 + 26, 625); x.lineTo(W / 2 + 240, 625); x.stroke();
+      x.fillStyle = '#c9a24b';
+      x.save(); x.translate(W / 2, 625); x.rotate(Math.PI / 4); x.fillRect(-10, -10, 20, 20); x.restore();
+      // عنوان الكشف في شريط ذهبي فاتح
+      x.font = '700 34px Cairo, Tahoma, sans-serif';
+      const titleW = Math.max(360, x.measureText(st.title).width + 90);
+      x.fillStyle = '#f6ecd2';
+      x.beginPath(); x.roundRect(W / 2 - titleW / 2, 660, titleW, 72, 36); x.fill();
+      x.strokeStyle = '#c9a24b'; x.lineWidth = 2;
+      x.beginPath(); x.roundRect(W / 2 - titleW / 2, 660, titleW, 72, 36); x.stroke();
+      x.fillStyle = '#6b5a2a';
+      x.fillText(st.title, W / 2, 710);
+      // اسم المشروع بطل الغلاف
+      x.fillStyle = '#8a6d1f';
+      x.font = '700 26px Cairo, Tahoma, sans-serif';
+      x.fillText('المشروع', W / 2, 825);
+      x.fillStyle = '#1c1f24';
+      x.font = '700 58px Cairo, Tahoma, sans-serif';
+      wrapText(x, String(project), W - 260).slice(0, 2)
+        .forEach((line, i) => x.fillText(line, W / 2, 900 + i * 72));
+      // بطاقة بيانات المشروع
+      const cardX = 170, cardW = W - 340, rowH = 96;
+      const cardY = 1045;
+      x.fillStyle = '#faf7ee';
+      x.beginPath(); x.roundRect(cardX, cardY, cardW, rowH * rest.length + 40, 22); x.fill();
+      x.strokeStyle = '#e0d6ba'; x.lineWidth = 2;
+      x.beginPath(); x.roundRect(cardX, cardY, cardW, rowH * rest.length + 40, 22); x.stroke();
+      let cy = cardY + 20;
+      rest.forEach(([label, value], i) => {
+        x.font = '700 27px Cairo, Tahoma, sans-serif';
+        x.fillStyle = '#8a6d1f'; x.textAlign = 'right';
+        x.fillText(label, cardX + cardW - 42, cy + 60);
+        x.font = '700 33px Cairo, Tahoma, sans-serif';
+        x.fillStyle = '#1c1f24'; x.textAlign = 'left';
+        x.fillText(String(value), cardX + 42, cy + 60);
+        cy += rowH;
+        if (i < rest.length - 1) {
+          x.strokeStyle = '#e7dcbd'; x.lineWidth = 1;
+          x.beginPath(); x.moveTo(cardX + 34, cy + 6); x.lineTo(cardX + cardW - 34, cy + 6); x.stroke();
+        }
+      });
+      x.textAlign = 'center'; x.fillStyle = '#6b6250';
+      x.font = '400 26px Cairo, Tahoma, sans-serif';
+      x.fillText('تفاصيل البنود والمستندات المرفقة في الصفحات التالية', W / 2, cy + 105);
+      x.strokeStyle = '#c9a24b'; x.lineWidth = 2;
+      x.beginPath(); x.moveTo(W / 2 - 150, cy + 140); x.lineTo(W / 2 + 150, cy + 140); x.stroke();
+      x.fillStyle = '#6b6250';
+      x.font = '400 24px Cairo, Tahoma, sans-serif';
+      x.fillText(`صفحة 1 من ${pages.length + docCanvases.length}`, W / 2, H - 92);
+      images.push(c);
+      return;
+    }
+    // علامة مائية خفيفة في قلب الصفحة خلف البنود، لا تعيق القراءة
+    if (watermark) {
+      const s = 780;
+      x.save(); x.globalAlpha = 0.07;
+      x.drawImage(watermark, W / 2 - s / 2, H / 2 - s / 2 + 60, s, s);
+      x.restore();
+    }
+    if (logo) {
+      const s = 104;
+      x.drawImage(logo, W / 2 - s / 2, 18, s, s);
     }
     x.fillStyle = '#221a08'; x.textAlign = 'center';
-    x.font = '700 44px Cairo, Tahoma, sans-serif';
-    x.fillText('مكتب الشال للتشطيبات المعمارية', W / 2, 240);
+    x.font = '700 34px Cairo, Tahoma, sans-serif';
+    x.fillText('مكتب الشال للتشطيبات المعمارية', W / 2, 164);
     x.fillStyle = '#6b5a2a';
-    x.font = '700 36px Cairo, Tahoma, sans-serif';
-    x.fillText(st.title, W / 2, 292);
-    x.fillStyle = '#c9a24b'; x.fillRect(M, 322, W - M * 2, 4);
-    x.fillStyle = '#221a08'; x.fillRect(M, 330, W - M * 2, 1);
+    x.font = '700 28px Cairo, Tahoma, sans-serif';
+    x.fillText(st.title, W / 2, 206);
+    x.fillStyle = '#c9a24b'; x.fillRect(M, 226, W - M * 2, 3);
+    x.fillStyle = '#221a08'; x.fillRect(M, 233, W - M * 2, 1);
 
-    let y = 380;
+    let y = 262;
     const rule = (yy) => {
       x.strokeStyle = '#e0d6ba'; x.lineWidth = 2;
       x.beginPath(); x.moveTo(M, yy); x.lineTo(W - M, yy); x.stroke();
@@ -460,72 +554,72 @@ export async function statementPdfBlob(st, documents = []) {
     for (const block of chunk) {
       if (block.kind === 'info') {
         for (const [label, value] of block.rows) {
-          x.font = '400 38px Cairo, Tahoma, sans-serif';
-          x.fillStyle = '#6b6250'; x.textAlign = 'right'; x.fillText(label, W - M, y + 38);
-          x.fillStyle = '#1c1f24'; x.textAlign = 'left'; x.fillText(String(value), M, y + 38);
-          rule(y + 54);
-          y += 64;
+          x.font = '400 28px Cairo, Tahoma, sans-serif';
+          x.fillStyle = '#6b6250'; x.textAlign = 'right'; x.fillText(label, W - M, y + 30);
+          x.fillStyle = '#1c1f24'; x.textAlign = 'left'; x.fillText(String(value), M, y + 30);
+          rule(y + 40);
+          y += 46;
         }
-        y += 20;
+        y += 12;
       } else if (block.kind === 'group') {
-        x.fillStyle = '#f6ecd2'; x.fillRect(M, y, W - M * 2, 66);
+        x.fillStyle = '#f6ecd2'; x.fillRect(M, y, W - M * 2, 48);
         x.fillStyle = '#4a3a12'; x.textAlign = 'right';
-        x.font = '700 40px Cairo, Tahoma, sans-serif';
-        x.fillText(block.text, W - M - 22, y + 46);
+        x.font = '700 30px Cairo, Tahoma, sans-serif';
+        x.fillText(block.text, W - M - 18, y + 35);
         y += block.height;
       } else if (block.kind === 'tableHead') {
-        x.fillStyle = '#faf7ee'; x.fillRect(M, y, W - M * 2, 54);
-        x.fillStyle = '#6b5a2a'; x.font = '700 30px Cairo, Tahoma, sans-serif';
-        x.textAlign = 'right'; x.fillText('البيان', W - M - 18, y + 38);
-        x.textAlign = 'center'; x.fillText('الكمية', 745, y + 38);
-        x.fillText('السعر', 525, y + 38);
-        x.textAlign = 'left'; x.fillText('الإجمالي', M + 18, y + 38);
+        x.fillStyle = '#faf7ee'; x.fillRect(M, y, W - M * 2, 40);
+        x.fillStyle = '#6b5a2a'; x.font = '700 24px Cairo, Tahoma, sans-serif';
+        x.textAlign = 'right'; x.fillText('البيان', W - M - 14, y + 29);
+        x.textAlign = 'center'; x.fillText('الكمية', 760, y + 29);
+        x.fillText('السعر', 540, y + 29);
+        x.textAlign = 'left'; x.fillText('الإجمالي', M + 14, y + 29);
         y += block.height;
       } else if (block.kind === 'detail') {
         const r = block.row;
-        x.fillStyle = '#1c1f24'; x.font = '400 34px Cairo, Tahoma, sans-serif';
+        x.fillStyle = '#1c1f24'; x.font = '400 26px Cairo, Tahoma, sans-serif';
         x.textAlign = 'right';
-        block.descLines.forEach((line, i) => x.fillText(line, W - M - 18, y + 40 + i * 44));
+        block.descLines.forEach((line, i) => x.fillText(line, W - M - 14, y + 32 + i * 34));
         x.textAlign = 'center';
-        x.fillText(formatQtyUnit(r), 745, y + 42);
-        x.fillText(r.unitPrice == null ? '—' : moneyText(r.unitPrice), 525, y + 42);
-        x.font = '700 34px Cairo, Tahoma, sans-serif';
+        x.fillText(formatQtyUnit(r), 760, y + 33);
+        x.fillText(r.unitPrice == null ? '—' : moneyText(r.unitPrice), 540, y + 33);
+        x.font = '700 26px Cairo, Tahoma, sans-serif';
         x.textAlign = 'left';
-        x.fillText(moneyText(r.amount), M + 18, y + 42);
-        rule(y + block.height - 8);
+        x.fillText(moneyText(r.amount), M + 14, y + 33);
+        rule(y + block.height - 6);
         y += block.height;
       } else if (block.kind === 'subtotal') {
-        x.fillStyle = block.discount ? '#0e7a3c' : '#4a3a12'; x.font = '700 38px Cairo, Tahoma, sans-serif';
-        x.textAlign = 'right'; x.fillText(block.text, W - M - 18, y + 44);
-        x.textAlign = 'left'; x.fillText(formatEGP(block.amount), M + 18, y + 44);
-        rule(y + 60);
+        x.fillStyle = block.discount ? '#0e7a3c' : '#4a3a12'; x.font = '700 28px Cairo, Tahoma, sans-serif';
+        x.textAlign = 'right'; x.fillText(block.text, W - M - 14, y + 34);
+        x.textAlign = 'left'; x.fillText(formatEGP(block.amount), M + 14, y + 34);
+        rule(y + 44);
         y += block.height;
       } else if (block.kind === 'spacer') {
         y += block.height;
       } else if (block.kind === 'totalRow') {
         const { label, value } = block;
         const big = label === 'الإجمالي النهائي' || label === 'صافي المستحق';
-        x.font = `700 ${big ? 46 : 38}px Cairo, Tahoma, sans-serif`;
-        x.fillStyle = '#6b6250'; x.textAlign = 'right'; x.fillText(label, W - M, y + 44);
+        x.font = `700 ${big ? 34 : 28}px Cairo, Tahoma, sans-serif`;
+        x.fillStyle = '#6b6250'; x.textAlign = 'right'; x.fillText(label, W - M, y + 35);
         x.fillStyle = (label === 'المحصَّل' || label === 'إجمالي خصومات البنود' || label === 'خصم تسوية الحساب') ? '#0e7a3c' : '#1c1f24';
-        x.textAlign = 'left'; x.fillText(formatEGP(value), M, y + 44);
-        rule(y + 62);
+        x.textAlign = 'left'; x.fillText(formatEGP(value), M, y + 35);
+        rule(y + 46);
         y += block.height;
       }
     }
 
     x.fillStyle = '#6b6250'; x.textAlign = 'center';
-    x.font = '400 32px Cairo, Tahoma, sans-serif';
-    if (pageIndex === pages.length - 1) x.fillText('شكراً لتعاملكم معنا', W / 2, H - 112);
-    x.fillText(`صفحة ${pageIndex + 1} من ${pages.length + docCanvases.length}`, W / 2, H - 62);
+    x.font = '400 24px Cairo, Tahoma, sans-serif';
+    if (pageIndex === pages.length - 1) x.fillText('شكراً لتعاملكم معنا', W / 2, H - 80);
+    x.fillText(`صفحة ${pageIndex + 1} من ${pages.length + docCanvases.length}`, W / 2, H - 42);
     images.push(c);
   });
 
   docCanvases.forEach((c, i) => {
     const x = c.getContext('2d');
     x.fillStyle = '#6b6250'; x.textAlign = 'center';
-    x.font = '400 32px Cairo, Tahoma, sans-serif';
-    x.fillText(`صفحة ${pages.length + i + 1} من ${pages.length + docCanvases.length}`, W / 2, H - 62);
+    x.font = '400 24px Cairo, Tahoma, sans-serif';
+    x.fillText(`صفحة ${pages.length + i + 1} من ${pages.length + docCanvases.length}`, W / 2, H - 42);
     images.push(c);
   });
   const totalPages = images.length;

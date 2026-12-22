@@ -9,6 +9,7 @@ import { DETAIL_UNITS, normalizeUnit, qtyLabel, priceLabel, qtyUnitText } from '
 import { buildInternalReport, reportPdfBlob } from './report.js';
 import { HELP_SECTIONS, helpSectionForPath } from './help.js';
 import { openDocumentCamera } from './camera.js';
+import { OFFICE_LOGO } from './logo.js';
 import * as Drive from '../drive.js';
 
 let repo;
@@ -121,7 +122,7 @@ function statementPaper(st) {
         h('span', {}, `مجموع ${group.name}`), h('span', { class: 'num' }, money(group.subtotal)))]));
   return h('div', { class: 'paper' },
     h('div', { class: 'paper-head' },
-      h('img', { class: 'paper-logo', src: 'icons/icon-512.png', alt: 'شعار مكتب الشال للتشطيبات المعمارية' }),
+      h('img', { class: 'paper-logo', src: OFFICE_LOGO, alt: 'شعار مكتب الشال للتشطيبات المعمارية' }),
       h('div', { class: 'paper-office' }, 'مكتب الشال للتشطيبات المعمارية'),
       h('div', { class: 'paper-title' }, st.title)),
     h('div', { class: 'paper-body' },

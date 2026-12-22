@@ -1,12 +1,13 @@
 // عامل الخدمة: الشبكة أولًا لملفات التطبيق حتى يصل التحديث عند القفل والفتح،
 // والكاش احتياطي للعمل بدون إنترنت. البيانات نفسها في IndexedDB وليست هنا.
-const CACHE = 'finishing-shell-iphone-v32';
+const CACHE = 'finishing-shell-iphone-v33';
 const FILES = [
   './', './index.html', './styles.css', './manifest.webmanifest',
   './src/ui/app.js', './src/ui/camera.js', './src/ui/vendor/scanic.js', './src/ui/vendor/pdf.min.mjs', './src/ui/vendor/pdf.worker.min.mjs', './src/drive.js', './src/ui/txform.js', './src/ui/statement.js', './src/ui/report.js', './src/ui/help.js',
   './src/core/money.js', './src/core/schema.js', './src/core/calc.js', './src/core/units.js',
   './src/db/repo.js', './src/db/idb-adapter.js',
   './icons/icon-512.png?v=11', './icons/icon-192.png?v=11', './icons/icon-180.png?v=11', './icons/favicon-32.png?v=11',
+  './src/ui/logo.js',
   './icons/3d-printer.png', './icons/3d-pdf.png', './icons/3d-share.png', './icons/3d-whatsapp.png',
   './fonts/cairo-arabic-400-normal.woff2', './fonts/cairo-arabic-600-normal.woff2',
   './fonts/cairo-arabic-700-normal.woff2', './fonts/cairo-arabic-800-normal.woff2',
