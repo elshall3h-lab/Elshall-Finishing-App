@@ -776,3 +776,24 @@ body.cam-open{overflow:hidden}
 .cam-quad.tentative polygon{stroke:rgba(227,200,120,.85);stroke-width:2.5;stroke-dasharray:14 7;fill:rgba(227,200,120,.05)}
 /* سطر خصم البند في كشف العميل: أخضر وبالسالب، يظهر فقط لو فيه خصم */
 .statement-discount{background:#e9f7ee;color:#067647}
+
+/* ===== شارة الإصدار v34 (قاعدة محمد 22 ديسمبر 2026) =====
+   رقم النسخة بخط صغير تحت العنوان في منتصف الهيدر، في نفس الموضع
+   في كل الشاشات، ولو وصل تحديث منتظر كلمة «تحديث» الذهبية تاخد
+   مكانه لحد ما يضغطها، وبعد التحديث يرجع رقم آخر إصدار.
+   هدف لمسها 44 كاملًا والحبة المرئية 18 في وسطه، وهوامشها السالبة
+   تخلي مساهمتها في ارتفاع الهيدر 22 فلا يزيد عن مفاتيح 44. */
+.bar-title{justify-self:center;display:flex;flex-direction:column;align-items:center;min-width:0}
+#bar #versionBadge{position:relative;isolation:isolate;flex:none;width:auto;height:44px;
+  min-width:0;min-height:44px;padding:0 9px;margin:-11px 0;overflow:visible;
+  display:inline-flex;align-items:center;justify-content:center;white-space:nowrap;
+  background:transparent;border:0;box-shadow:none;border-radius:99px;cursor:default;
+  font-family:inherit;font-size:11px;font-weight:700;line-height:1;color:#cdbd97;
+  -webkit-tap-highlight-color:transparent}
+#bar #versionBadge::before{content:"";position:absolute;z-index:-1;inset:13px 0;
+  width:auto;height:auto;left:0;right:0;top:13px;transform:none;border-radius:99px;
+  background:rgba(201,162,75,.13);border:1px solid rgba(201,162,75,.42);box-shadow:none}
+#bar #versionBadge.has-update{color:#221a08;font-weight:800;cursor:pointer}
+#bar #versionBadge.has-update::before{background:linear-gradient(160deg,var(--gold1),var(--gold2) 58%,var(--gold3));
+  border-color:var(--gold3);box-shadow:inset 0 1px 0 rgba(255,255,255,.55)}
+@media(max-width:360px){#bar #versionBadge{font-size:10.5px;padding-inline:7px}}

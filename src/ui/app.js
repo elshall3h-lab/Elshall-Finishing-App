@@ -12,6 +12,10 @@ import { openDocumentCamera } from './camera.js';
 import { OFFICE_LOGO } from './logo.js';
 import * as Drive from '../drive.js';
 
+// رقم الإصدار الظاهر في الشارة تحت العنوان. كل نشر جديد يزوّده واحدًا،
+// ويتزامن مع اسم كاش عامل الخدمة في sw.js ونص الشارة في index.html.
+const APP_VERSION = '34';
+
 let repo;
 const $ = (id) => document.getElementById(id);
 const main = $('main');
@@ -1500,6 +1504,64 @@ route(/^\/settings$/, async () => {
   };
 });
 
+// ---------- شارة الإصدار والتحديث ----------
+// قاعدة محمد (22 ديسمبر 2026): رقم النسخة بخط صغير تحت العنوان، ولو وصل
+// تحديث منتظر كلمة «تحديث» تاخد مكانه في نفس الموضع لحد ما يضغطها، وبعد
+// التحديث يرجع رقم آخر إصدار لوحده. لا تفعيل صامت ولا إعادة تحميل إلا
+// بضغطته هو، فلا يضيع نموذج مفتوح. البيانات في IndexedDB لا تُمس.
+// حد الآيفون: ظهور «تحديث» يعتمد على فحص المتصفح لعامل الخدمة، وقد يتأخر
+// لفتحة تالية في وضع الشاشة الرئيسية؛ الفحص هنا عند الفتح وعند الرجوع
+// للتطبيق يقرّبه ولا يلغيه.
+let waitingWorker = null;
+function paintVersionBadge(updateReady) {
+  const b = $('versionBadge'); if (!b) return;
+  b.textContent = updateReady ? 'تحديث' : 'نسخة ' + APP_VERSION;
+  b.classList.toggle('has-update', !!updateReady);
+  b.setAttribute('aria-label', updateReady ? 'فيه تحديث — اضغط للتحديث' : 'نسخة ' + APP_VERSION);
+  b.title = updateReady ? 'يوجد تحديث — اضغط للتحديث' : 'إصدار البرنامج ' + APP_VERSION;
+}
+function setupVersionBadge() {
+  const b = $('versionBadge'); if (!b) return;
+  paintVersionBadge(false);
+  let updateRequested = false;
+  b.addEventListener('click', () => {
+    if (!waitingWorker) return;
+    feedback('tap');
+    updateRequested = true;
+    b.textContent = 'جارٍ التحديث…';
+    waitingWorker.postMessage({ type: 'SKIP_WAITING' });
+  });
+  if (!('serviceWorker' in navigator) || !location.protocol.startsWith('http')) return;
+  let reloading = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (updateRequested) {
+      if (reloading) return;
+      reloading = true; location.reload();
+      return;
+    }
+    // التحديث اتفعّل من غير ضغطة هنا (وصول v34 الانتقالي من v33، أو
+    // ضغطة في نافذة تانية): الشارة ترجع لرقم النسخة الشغالة فعلًا
+    // بدل ما تفضل «تحديث» عالقة، ومن غير إعادة تحميل مفاجئة.
+    waitingWorker = null; paintVersionBadge(false);
+  });
+  navigator.serviceWorker.register('sw.js').then((reg) => {
+    const watch = (w) => {
+      if (!w) return;
+      w.addEventListener('statechange', () => {
+        if (w.state === 'installed' && navigator.serviceWorker.controller) {
+          waitingWorker = w; paintVersionBadge(true);
+        }
+      });
+    };
+    if (reg.waiting && navigator.serviceWorker.controller) { waitingWorker = reg.waiting; paintVersionBadge(true); }
+    reg.addEventListener('updatefound', () => watch(reg.installing));
+    const check = () => reg.update().catch(() => {});
+    check();
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) check(); });
+  }).catch(() => {});
+}
+setupVersionBadge();
+
 // ---------- التشغيل ----------
 (async function start() {
   try {
@@ -1512,11 +1574,6 @@ route(/^\/settings$/, async () => {
       repo[m] = async (...a) => { const r = await orig(...a); driveSchedule(); return r; };
     }
     if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
-    if ('serviceWorker' in navigator) {
-      let reloaded = false;
-      navigator.serviceWorker.addEventListener('controllerchange', () => { if (!reloaded) { reloaded = true; location.reload(); } });
-      navigator.serviceWorker.register('sw.js').then((reg) => reg.update()).catch(() => {});
-    }
     await render();
     driveDailyCheck().catch(() => {});
   } catch (e) {

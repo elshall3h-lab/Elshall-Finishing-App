@@ -1,6 +1,8 @@
-// عامل الخدمة: الشبكة أولًا لملفات التطبيق حتى يصل التحديث عند القفل والفتح،
-// والكاش احتياطي للعمل بدون إنترنت. البيانات نفسها في IndexedDB وليست هنا.
-const CACHE = 'finishing-shell-iphone-v33';
+// عامل الخدمة: قشرة التطبيق من كاش النسخة الحالية، والتحديث الجديد
+// ينتظر ضغطة «تحديث» في الشارة تحت العنوان ولا يفعّل نفسه صامتًا
+// (قاعدة محمد 22 ديسمبر 2026). البيانات نفسها في IndexedDB وليست هنا.
+// رقم الكاش يتزامن مع APP_VERSION في src/ui/app.js وشارة index.html.
+const CACHE = 'finishing-shell-iphone-v34';
 const FILES = [
   './', './index.html', './styles.css', './manifest.webmanifest',
   './src/ui/app.js', './src/ui/camera.js', './src/ui/vendor/scanic.js', './src/ui/vendor/pdf.min.mjs', './src/ui/vendor/pdf.worker.min.mjs', './src/drive.js', './src/ui/txform.js', './src/ui/statement.js', './src/ui/report.js', './src/ui/help.js',
@@ -15,7 +17,17 @@ const FILES = [
   './fonts/cairo-latin-700-normal.woff2', './fonts/cairo-latin-800-normal.woff2',
 ];
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES)).then(() => self.skipWaiting()));
+  // النسخة الجديدة تتحمّل كاملة وتنتظر، والشارة تعرض «تحديث» مكان
+  // الرقم لحد ما يضغطها محمد. استثناء انتقالي واحد: v33 اللي قبل
+  // الشارة ما عندهاش زرار يضغطه، فوصول v34 منها يفعّل فورًا زي كل
+  // تحديثاته اللي فاتت (قفل وفتح)، والانتظار يبدأ من النسخة اللي بعدها.
+  // سطر الانتقال ده يتشال في v35.
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES))
+    .then(() => caches.keys())
+    .then((ks) => { if (ks.includes('finishing-shell-iphone-v33')) return self.skipWaiting(); }));
+});
+self.addEventListener('message', (e) => {
+  if (e.data && e.data.type === 'SKIP_WAITING') self.skipWaiting();
 });
 self.addEventListener('activate', (e) => {
   e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim()));
@@ -25,14 +37,16 @@ self.addEventListener('fetch', (e) => {
   // طلبات خارجية (Google Drive وتسجيل الدخول) لا تُعترض ولا تُكاش أبدًا:
   // الكاش لقشرة التطبيق فقط، وردود Drive تحمل بيانات النسخ.
   if (new URL(e.request.url).origin !== self.location.origin) return;
-  // الشبكة أولًا: أي نسخة جديدة على الرابط تصل فورًا، والكاش للأوفلاين فقط.
+  // الكاش أولًا: تفضل النسخة الحالية شغالة كما هي لحد ضغطة «تحديث»،
+  // فلا تختلط ملفات نسختين ولا يتحدث البرنامج من وراه. ما ليس في الكاش
+  // ييجي من الشبكة ويتحفظ، والأوفلاين يرجع لصفحة التطبيق.
   e.respondWith(
-    fetch(e.request).then((res) => {
+    caches.match(e.request).then((hit) => hit || fetch(e.request).then((res) => {
       if (res && res.ok) {
         const copy = res.clone();
         caches.open(CACHE).then((c) => c.put(e.request, copy));
       }
       return res;
-    }).catch(() => caches.match(e.request).then((hit) => hit || caches.match('./index.html')))
+    }).catch(() => caches.match('./index.html')))
   );
 });
