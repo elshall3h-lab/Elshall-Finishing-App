@@ -73,9 +73,20 @@ export function partyLedger(transactions, partyId) {
   return { due, paid, balance: due - paid };
 }
 
+// إجمالي تفاصيل شغل طرف واحد لشاشتها المنفصلة فقط.
+export function officeWorkTotal(items, officePartyId) {
+  let total = 0;
+  for (const x of items || []) {
+    if (!live(x) || x.officePartyId !== officePartyId) continue;
+    total += Number.isInteger(x.total) ? x.total : Math.round((x.qty || 0) * (x.unitPrice || 0));
+  }
+  return total;
+}
+
 // دفتر Elshall Office المستقل تمامًا: المستحق والمدفوع والباقي
-// من قيود يدوية officeEntries فقط (due = اللي واصل منه ومستحق له،
+// من قيود يدوية officeEntries فقط (due = مستحق له،
 // payment = دفعة له). لا يقرأ transactions ولا كشف المشروع أبدًا.
+// تفاصيل الشغل officeWorkItems مرجع منفصل لا يدخل هذا الحساب.
 export function officeLedger(entries, officePartyId) {
   let due = 0;
   let paid = 0;

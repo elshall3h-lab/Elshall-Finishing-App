@@ -2,7 +2,7 @@
 // ينتظر ضغطة «تحديث» في الشارة تحت العنوان ولا يفعّل نفسه صامتًا
 // (قاعدة محمد 22 ديسمبر 2026). البيانات نفسها في IndexedDB وليست هنا.
 // رقم الكاش يتزامن مع APP_VERSION في src/ui/app.js وشارة index.html.
-const CACHE = 'finishing-shell-iphone-v36';
+const CACHE = 'finishing-shell-iphone-v37';
 const FILES = [
   './', './index.html', './styles.css', './manifest.webmanifest',
   './src/ui/app.js', './src/ui/camera.js', './src/ui/vendor/scanic.js', './src/ui/vendor/pdf.min.mjs', './src/ui/vendor/pdf.worker.min.mjs', './src/drive.js', './src/ui/txform.js', './src/ui/statement.js', './src/ui/report.js', './src/ui/help.js',

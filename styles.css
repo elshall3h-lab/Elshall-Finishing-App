@@ -879,3 +879,6 @@ body.cam-open{overflow:hidden}
 .office-list-tools select{width:100%;min-height:44px;font-size:15px;padding-inline:8px}
 .office-party .office-main{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:4px 0}
 .office-party .office-balance{align-items:flex-start;text-align:left}
+
+.office-work-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px}
+.office-work-total{margin-top:14px}

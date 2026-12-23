@@ -42,6 +42,16 @@ export class Repo {
       if (!Number.isInteger(rec.amount) || rec.amount <= 0) throw new Error('مبلغ القيد يجب أن يكون بالقروش وأكبر من صفر');
       if (!/^\d{4}-\d{2}-\d{2}$/.test(rec.date || '')) throw new Error('تاريخ القيد غير صحيح');
     }
+    if (storeName === 'officeWorkItems') {
+      if (!rec.officePartyId) throw new Error('كل تفصيلة شغل يجب أن ترتبط بطرف المكتب');
+      if (!String(rec.name || '').trim()) throw new Error('أدخل اسم الشيء');
+      if (!Number.isFinite(rec.qty) || rec.qty <= 0) throw new Error('العدد يجب أن يكون أكبر من صفر');
+      if (!Number.isInteger(rec.unitPrice) || rec.unitPrice < 0) throw new Error('السعر يجب أن يكون بالقروش');
+      if (!Number.isInteger(rec.total) || rec.total !== Math.round(rec.qty * rec.unitPrice)) {
+        throw new Error('إجمالي التفصيلة لا يطابق العدد × السعر');
+      }
+      if (rec.date && !/^\d{4}-\d{2}-\d{2}$/.test(rec.date)) throw new Error('تاريخ التفصيلة غير صحيح');
+    }
     if (storeName === 'transactions') {
       if (!TX_TYPES[rec.type]) throw new Error('نوع الحركة غير معروف');
       if (!rec.projectId) throw new Error('كل حركة يجب أن ترتبط بمشروع');

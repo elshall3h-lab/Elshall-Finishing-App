@@ -25,7 +25,7 @@ test('معاينة الاستعادة تعدّ المحتوى وترفض ملف�
     statements: [{}], attachments: [{}, {}, {}], officeParties: [{}], officeEntries: [{}, {}] } };
   assert.deepEqual(D.previewSnapshot(snap), {
     exportedAt: '2026-12-19T21:00:00.000Z', projects: 1, transactions: 2,
-    parties: 1, items: 0, statements: 1, attachments: 3, officeParties: 1, officeEntries: 2 });
+    parties: 1, items: 0, statements: 1, attachments: 3, officeParties: 1, officeEntries: 2, officeWorkItems: 0 });
   assert.throws(() => D.previewSnapshot({ app: 'yawmiyat-elshall', data: {} }),
     /مش نسخة صالحة/);
   assert.throws(() => D.previewSnapshot(null), /مش نسخة صالحة/);

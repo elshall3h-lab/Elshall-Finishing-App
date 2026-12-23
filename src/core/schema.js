@@ -44,6 +44,9 @@ export const STORES = {
   // لا يقرأ حركات المشروع ولا كشف العميل ولا بوابة الأطراف.
   officeParties:{ indexes: ['kind'] },
   officeEntries:{ indexes: ['officePartyId', 'date', 'kind'] },
+  // تفاصيل شغل الطرف (شباك مطبخ مثلًا: عدد وسعر) في شاشة منفصلة،
+  // لا تدخل قيود المستحق ولا الدفعات ولا تغيّر الباقي.
+  officeWorkItems:{ indexes: ['officePartyId', 'date'] },
   transactions: { indexes: ['projectId', 'itemId', 'partyId', 'date'] },
   attachments:  { indexes: ['transactionId', 'projectId', 'officePartyId'] },
   estimates:    { indexes: ['projectId'] },
@@ -53,4 +56,4 @@ export const STORES = {
   meta:         { indexes: [] },
 };
 
-export const DB_VERSION = 2; // v36: إضافة مخزني دفتر Elshall Office فقط، بلا تحويل بيانات قديمة
+export const DB_VERSION = 3; // v37: مخزن تفاصيل شغل Elshall Office إضافي فقط، بلا تحويل بيانات قديمة

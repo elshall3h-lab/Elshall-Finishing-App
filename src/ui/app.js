@@ -1,8 +1,8 @@
 import { IdbAdapter } from '../db/idb-adapter.js';
 import { Repo, newId } from '../db/repo.js';
 import { TX_TYPES, PROJECT_STATUS, PARTY_KINDS } from '../core/schema.js';
-import { projectSummary, partyLedger, officeLedger, finalStatementSummary, txDiscount, txGross, txNet } from '../core/calc.js';
-import { toPiasters, formatEGP } from '../core/money.js';
+import { projectSummary, partyLedger, officeLedger, officeWorkTotal, finalStatementSummary, txDiscount, txGross, txNet } from '../core/calc.js';
+import { toPiasters, formatEGP, normalizeDigits } from '../core/money.js';
 import { buildTransaction, visibleFields, saveExitHash, saveNewHash } from './txform.js';
 import { buildClientStatement, statementShareText, statementPdfBlob, collectStatementDocuments, formatQtyUnit, partyInvoicesPdfBlob } from './statement.js';
 import { DETAIL_UNITS, normalizeUnit, qtyLabel, priceLabel, qtyUnitText } from '../core/units.js';
@@ -14,7 +14,7 @@ import * as Drive from '../drive.js';
 
 // رقم الإصدار الظاهر في الشارة تحت العنوان. كل نشر جديد يزوّده واحدًا،
 // ويتزامن مع اسم كاش عامل الخدمة في sw.js ونص الشارة في index.html.
-const APP_VERSION = '36';
+const APP_VERSION = '37';
 
 let repo;
 const $ = (id) => document.getElementById(id);
@@ -57,6 +57,23 @@ async function addOfficeCategory(name) {
   if (!TRADES.includes(clean) && !custom.includes(clean)) {
     await repo.put('meta', { id: 'officeCategories', value: [...custom, clean] });
   }
+  return clean;
+}
+// أنواع تعامل Elshall Office: الأساسية + ما يضيفه محمد بزر الزائد،
+// محفوظة في meta فتدخل النسخ الاحتياطي والاستعادة.
+const officeKindLabel = (k) => KIND_AR[k] || k || 'أخرى';
+async function officeKinds(parties = []) {
+  const saved = (await repo.get('meta', 'officeKinds'))?.value;
+  return [...new Set([...PARTY_KINDS, ...(Array.isArray(saved) ? saved : []), ...parties.map((x) => x.kind)])].filter(Boolean);
+}
+async function addOfficeKind(name) {
+  const clean = String(name || '').trim();
+  if (!clean) return '';
+  const existing = PARTY_KINDS.find((k) => KIND_AR[k] === clean);
+  if (existing) return existing;
+  const saved = (await repo.get('meta', 'officeKinds'))?.value;
+  const custom = Array.isArray(saved) ? saved : [];
+  if (!custom.includes(clean)) await repo.put('meta', { id: 'officeKinds', value: [...custom, clean] });
   return clean;
 }
 const phoneDigits = (p) => String(p.phone || '').replace(/\D/g, '');
@@ -125,6 +142,7 @@ const OFFICE_ICONS = {
   wallet: [['path', { d: 'M4 7a2 2 0 0 1 2-2h13v3' }], ['path', { d: 'M4 7v11a2 2 0 0 0 2 2h14a1 1 0 0 0 1-1v-8a1 1 0 0 0-1-1H6a2 2 0 0 1-2-2z' }], ['circle', { cx: '16.5', cy: '15', r: '1', fill: 'currentColor' }]],
   download: [['path', { d: 'M12 4v11m0 0l-4-4m4 4l4-4' }], ['path', { d: 'M4 16v4h16v-4' }]],
   x: [['path', { d: 'M6 6l12 12M18 6L6 18' }]],
+  list: [['path', { d: 'M9 6h11M9 12h11M9 18h11' }], ['circle', { cx: '4.5', cy: '6', r: '1', fill: 'currentColor' }], ['circle', { cx: '4.5', cy: '12', r: '1', fill: 'currentColor' }], ['circle', { cx: '4.5', cy: '18', r: '1', fill: 'currentColor' }]],
 };
 function officeKey(icon, aria, { href = '', cls = '', target = '' } = {}) {
   const el = h(href ? 'a' : 'button', {
@@ -1253,7 +1271,7 @@ route(/^\/party\/(.+)$/, async (m) => {
 // ---------- Elshall Office: دفتر مستقل تمامًا ----------
 // حسابات جارية خاصة بالمكتب لناس قد يعملون في مشاريع أخرى أيضًا.
 // لا يقرأ ولا يحوّل حركات المشروع أو كشف العميل أو بوابة الأطراف:
-// محمد يضيف الطرف بنفسه، ويحط اللي واصل منه (due) والدفعات
+// محمد يضيف الطرف بنفسه، ويحط المستحق له (due) والدفعات
 // (payment) يدويًا، والمستحق/المدفوع/الباقي من قيوده هو فقط.
 // الباقي من جهة المكتب بموجب وسالب: موجب أخضر «للمكتب» (مدفوع
 // له أكثر من المستحق، كعربون، فهو مديون للمكتب)، وطالب أحمر
@@ -1318,9 +1336,24 @@ route(/^\/office-party-form(?:\/(.+))?$/, async (m) => {
   const p = (m[1] && (await repo.get('officeParties', m[1]))) || { id: newId(), kind: 'supplier' };
   if (m[1] && !p.name) return { title: 'غير موجود', view: h('div', { class: 'empty' }, 'الطرف غير موجود.') };
   const name = h('input', { value: p.name || '' }), phone = h('input', { type: 'tel', value: p.phone || '' });
-  const kind = select(PARTY_KINDS.map((k) => [k, KIND_AR[k]]), p.kind || 'supplier');
+  const kinds = await officeKinds([p]);
+  const kind = select(kinds.map((k) => [k, officeKindLabel(k)]), p.kind || 'supplier', { 'aria-label': 'نوع التعامل' });
+  const addKindBtn = officeKey('plus', 'إضافة نوع تعامل');
+  addKindBtn.addEventListener('click', () => guard(addKindBtn, async () => {
+    const added = await addOfficeKind(prompt('نوع تعامل جديد'));
+    if (!added) return;
+    if (![...kind.options].some((o) => o.value === added)) kind.append(h('option', { value: added }, officeKindLabel(added)));
+    kind.value = added;
+  }));
   const categories = await officeCategories([p]);
   const trade = select(categories.map((t) => [t, t]), partyTrade(p), { 'aria-label': 'تصنيف' });
+  const addCategoryBtn = officeKey('plus', 'إضافة تصنيف');
+  addCategoryBtn.addEventListener('click', () => guard(addCategoryBtn, async () => {
+    const added = await addOfficeCategory(prompt('تصنيف جديد'));
+    if (!added) return;
+    if (![...trade.options].some((o) => o.value === added)) trade.append(h('option', { value: added }, added));
+    trade.value = added;
+  }));
   const notes = h('input', { value: p.notes || '', placeholder: 'ملاحظة داخلية اختيارية' });
   const save = officeKey('check', 'حفظ الطرف', { cls: 'pri office-save' });
   save.addEventListener('click', () => guard(save, async () => {
@@ -1328,7 +1361,7 @@ route(/^\/office-party-form(?:\/(.+))?$/, async (m) => {
     await repo.put('officeParties', { ...p, name: name.value.trim(), phone: phone.value.trim(), kind: kind.value, trade: trade.value, notes: notes.value.trim() });
     toast('تم الحفظ'); location.hash = `#/office-party/${p.id}`;
   }));
-  return { title: m[1] ? 'تعديل الطرف' : 'طرف جديد', view: h('div', {}, field('الاسم', name), field('رقم الفون / واتساب', phone), field('نوع التعامل', kind), field('تصنيف', trade), field('ملاحظات داخلية', notes), save) };
+  return { title: m[1] ? 'تعديل الطرف' : 'طرف جديد', view: h('div', {}, field('الاسم', name), field('رقم الفون / واتساب', phone), field('نوع التعامل', h('div', { class: 'office-category' }, kind, addKindBtn)), field('تصنيف', h('div', { class: 'office-category' }, trade, addCategoryBtn)), field('ملاحظات داخلية', notes), save) };
 });
 // تقارير Elshall Office المنفصلة: من قيود الدفتر اليدوية فقط،
 // بالتصنيف وباقي قديم بلا دفعة ودفعات الفترة، وتصدير من البوابة فقط.
@@ -1464,15 +1497,16 @@ route(/^\/office-party\/(.+)$/, async (m) => {
   const v = h('div');
   v.append(h('div', { class: 'card office-card' },
     h('div', { class: 'office-name big' }, p.name, h('span', { class: 'office-chip' }, partyTrade(p))),
-    h('div', { class: 'sub' }, [KIND_AR[p.kind] || 'أخرى', p.phone].filter(Boolean).join(' • ')),
+    h('div', { class: 'sub' }, [officeKindLabel(p.kind), p.phone].filter(Boolean).join(' • ')),
     p.notes ? h('div', { class: 'sub' }, p.notes) : null,
     h('div', { class: 'row' }, h('span', { class: 'k' }, 'المستحق له'), h('span', { class: 'num' }, money(l.due))),
     h('div', { class: 'row' }, h('span', { class: 'k' }, 'المدفوع له'), h('span', { class: 'num' }, money(l.paid))),
     h('div', { class: 'row' }, h('span', { class: 'k' }, balanceLabel(l.balance)), balanceEl(l.balance, 'big')),
     pays[0] ? h('div', { class: 'row' }, h('span', { class: 'k' }, 'آخر دفعة'), h('span', { class: 'num' }, `${pays[0].date || ''} • ${money(pays[0].amount)}`)) : null));
   const acts = h('div', { class: 'office-keys' },
-    officeKey('plus', 'واصل منه / مستحق جديد', { href: `#/office-entry/${p.id}?kind=due`, cls: 'pri' }),
-    officeKey('wallet', 'دفعة جديدة', { href: `#/office-entry/${p.id}?kind=payment` }));
+    officeKey('plus', 'مستحق جديد له', { href: `#/office-entry/${p.id}?kind=due`, cls: 'pri' }),
+    officeKey('wallet', 'دفعة جديدة', { href: `#/office-entry/${p.id}?kind=payment` }),
+    officeKey('list', 'تفاصيل الشغل', { href: `#/office-work/${p.id}` }));
   if (p.phone) acts.append(officeKey('phone', `اتصال ${p.name}`, { href: `tel:${phoneDigits(p)}` }),
     officeKey('whatsapp', `واتساب ${p.name}`, { href: waHref(p), target: '_blank' }));
   acts.append(officeKey('edit', 'تعديل بيانات الطرف', { href: `#/office-party-form/${p.id}` }));
@@ -1577,12 +1611,14 @@ route(/^\/office-party\/(.+)$/, async (m) => {
       h('div', { class: 'share-keys office-share' }, printBtn, pdfBtn, waBtn)));
   drawGallery();
   const line = (e) => h('a', { class: 'item', href: `#/office-entry/${p.id}/${e.id}` },
-    h('div', {}, h('div', {}, e.description || (e.kind === 'payment' ? 'دفعة' : 'واصل منه')),
+    h('div', {}, h('div', {}, e.description || (e.kind === 'payment' ? 'دفعة' : 'مستحق له')),
       h('div', { class: 'sub' }, [e.date, e.kind === 'payment' ? METHOD_AR[e.method] : ''].filter(Boolean).join(' • '))),
     h('div', { class: 'num' }, money(e.amount)));
-  v.append(h('h2', {}, 'اللي واصل منه'));
+  // قسم الشاشة «بيان الأعمال»: تفصيلة أعمال الطرف ومبالغها،
+  // أما نوع القيد نفسه فهو «مستحق له» لأنه مبلغ.
+  v.append(h('h2', {}, 'بيان الأعمال'));
   const dc = h('div', { class: 'card' });
-  if (!dues.length) dc.append(h('div', { class: 'empty' }, 'لا يوجد واصل مسجل بعد.'));
+  if (!dues.length) dc.append(h('div', { class: 'empty' }, 'لا توجد أعمال مسجلة بعد.'));
   for (const e of dues) dc.append(line(e));
   v.append(dc, h('h2', {}, 'الدفعات'));
   const pc = h('div', { class: 'card' });
@@ -1591,6 +1627,90 @@ route(/^\/office-party\/(.+)$/, async (m) => {
   v.append(pc);
   return { title: p.name, view: v };
 });
+// تفاصيل شغل الطرف في شاشة منفصلة بزر من كارته: أشياء عملها
+// (شباك مطبخ مثلًا) بعددها وسعرها وإجماليها، بعيدة عن كارت الطرف
+// ودفعاته، ولا تغيّر المستحق ولا المدفوع ولا الباقي.
+const qtyText = (q) => String(Math.round(q * 1000) / 1000);
+route(/^\/office-work\/([^/]+)$/, async (m) => {
+  const p = await repo.get('officeParties', m[1]);
+  if (!p || p.archived) return { title: 'غير موجود', view: h('div', { class: 'empty' }, 'الطرف غير موجود.') };
+  const items = (await repo.list('officeWorkItems'))
+    .filter((x) => x.officePartyId === p.id && !x.archived)
+    .sort((a, b) => (b.date || '').localeCompare(a.date || '') || String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+  const v = h('div');
+  v.append(h('div', { class: 'office-work-head' },
+    h('div', { class: 'office-name big' }, p.name, h('span', { class: 'office-chip' }, partyTrade(p))),
+    officeKey('plus', 'تفصيلة شغل جديدة', { href: `#/office-work-item/${p.id}`, cls: 'pri' })));
+  const c = h('div', { class: 'card' });
+  if (!items.length) c.append(h('div', { class: 'empty' }, 'لا توجد تفاصيل شغل بعد.'));
+  for (const x of items) {
+    c.append(h('a', { class: 'item', href: `#/office-work-item/${p.id}/${x.id}` },
+      h('div', {}, h('div', {}, x.name),
+        h('div', { class: 'sub' }, [x.date, `${qtyText(x.qty)} × ${money(x.unitPrice)}`].filter(Boolean).join(' • '),
+          x.note ? ' • ' : '', x.note ? h('bdi', { dir: 'ltr' }, x.note) : '')),
+      h('div', { class: 'num' }, money(x.total))));
+  }
+  v.append(c);
+  if (items.length) {
+    v.append(h('div', { class: 'card' },
+      h('div', { class: 'row' }, h('span', { class: 'k' }, 'إجمالي التفاصيل'),
+        h('span', { class: 'num big' }, money(officeWorkTotal(items, p.id))))));
+  }
+  return { title: 'تفاصيل الشغل', view: v };
+});
+route(/^\/office-work-item\/([^/]+)(?:\/(.+))?$/, async (m) => {
+  const p = await repo.get('officeParties', m[1]);
+  if (!p || p.archived) return { title: 'غير موجود', view: h('div', { class: 'empty' }, 'الطرف غير موجود.') };
+  const existing = m[2] ? await repo.get('officeWorkItems', m[2]) : null;
+  if (m[2] && (!existing || existing.officePartyId !== p.id || existing.archived)) {
+    return { title: 'غير موجود', view: h('div', { class: 'empty' }, 'التفصيلة غير موجودة.') };
+  }
+  const name = h('input', { value: existing?.name || '', placeholder: 'شباك مطبخ' });
+  const qty = h('input', { inputmode: 'decimal', lang: 'en', dir: 'ltr', placeholder: '1',
+    value: existing ? qtyText(existing.qty) : '' });
+  const price = h('input', { inputmode: 'decimal', lang: 'en', dir: 'ltr', placeholder: '0',
+    value: existing ? String(existing.unitPrice / 100) : '' });
+  const date = h('input', { type: 'date', lang: 'en', dir: 'ltr', value: existing?.date || today() });
+  const note = h('input', { value: existing?.note || '', placeholder: 'مقاسات / ملاحظة اختيارية' });
+  const totalEl = h('span', { class: 'num big' }, money(existing?.total || 0));
+  const parseQty = () => Number(normalizeDigits(qty.value));
+  const syncTotal = () => {
+    try {
+      const q = parseQty();
+      totalEl.textContent = money(q > 0 ? Math.round(q * toPiasters(price.value || '0')) : 0);
+    } catch { totalEl.textContent = money(0); }
+  };
+  qty.addEventListener('input', syncTotal);
+  price.addEventListener('input', syncTotal);
+  const save = officeKey('check', 'حفظ التفصيلة', { cls: 'pri office-save' });
+  save.addEventListener('click', () => guard(save, async () => {
+    if (!name.value.trim()) throw new Error('أدخل اسم الشيء');
+    const q = parseQty();
+    if (!(q > 0)) throw new Error('أدخل العدد');
+    const unitPrice = toPiasters(price.value || '0');
+    if (unitPrice < 0) throw new Error('السعر لا يكون سالبًا');
+    await repo.put('officeWorkItems', { ...(existing || {}), id: existing?.id || newId(),
+      officePartyId: p.id, name: name.value.trim(), qty: q, unitPrice,
+      total: Math.round(q * unitPrice), date: date.value || today(), note: note.value.trim() });
+    toast('تم حفظ التفصيلة'); location.hash = `#/office-work/${p.id}`;
+  }));
+  const v = h('div', {},
+    field('الشيء', name), field('العدد', qty), field('السعر', price),
+    field('التاريخ', date), field('مقاسات / ملاحظة', note),
+    h('div', { class: 'card office-work-total' },
+      h('div', { class: 'row' }, h('span', { class: 'k' }, 'الإجمالي'), totalEl)),
+    save);
+  if (existing) {
+    const archive = officeKey('x', 'أرشفة التفصيلة', { cls: 'bad office-save' });
+    archive.addEventListener('click', () => guard(archive, async () => {
+      if (!confirm('أرشفة التفصيلة دي؟ تخرج من تفاصيل الشغل ولا تُحذف نهائيًا.')) return;
+      await repo.archive('officeWorkItems', existing.id);
+      toast('تمت أرشفة التفصيلة'); location.hash = `#/office-work/${p.id}`;
+    }));
+    v.append(archive);
+  }
+  return { title: existing ? 'تعديل تفصيلة' : 'تفصيلة شغل جديدة', view: v };
+});
 route(/^\/office-entry\/([^/]+)(?:\/(.+))?$/, async (m, query) => {
   const p = await repo.get('officeParties', m[1]);
   if (!p || p.archived) return { title: 'غير موجود', view: h('div', { class: 'empty' }, 'الطرف غير موجود.') };
@@ -1598,7 +1718,7 @@ route(/^\/office-entry\/([^/]+)(?:\/(.+))?$/, async (m, query) => {
   if (m[2] && (!existing || existing.officePartyId !== p.id || existing.archived)) {
     return { title: 'غير موجود', view: h('div', { class: 'empty' }, 'القيد غير موجود.') };
   }
-  const kind = select([['due', 'واصل منه / مستحق له'], ['payment', 'دفعة له']],
+  const kind = select([['due', 'مستحق له'], ['payment', 'دفعة له']],
     existing?.kind || (query?.get('kind') === 'payment' ? 'payment' : 'due'));
   const amount = h('input', { inputmode: 'decimal', lang: 'en', dir: 'ltr', placeholder: '0',
     value: existing ? String(existing.amount / 100) : '' });
@@ -1630,7 +1750,7 @@ route(/^\/office-entry\/([^/]+)(?:\/(.+))?$/, async (m, query) => {
     }));
     v.append(archive);
   }
-  return { title: existing ? 'تعديل قيد' : kind.value === 'payment' ? 'دفعة جديدة' : 'واصل جديد', view: v };
+  return { title: existing ? 'تعديل قيد' : kind.value === 'payment' ? 'دفعة جديدة' : 'مستحق جديد', view: v };
 });
 
 // ---------- الإعدادات والنسخ الاحتياطي ----------
@@ -1890,7 +2010,7 @@ function drivePanel() {
     kids.push(h('div', { class: 'drive-candidate' },
       h('b', {}, 'معاينة الاستعادة'),
       h('small', { dir: 'ltr' }, driveCandidate.name),
-      h('span', {}, `${p.projects} مشروع · ${p.transactions} حركة · ${p.parties} طرف · ${p.officeParties || 0} طرف مكتب · ${p.officeEntries || 0} قيد مكتب · ${p.attachments} صورة/مرفق · ${p.statements} كشف مقفول`),
+      h('span', {}, `${p.projects} مشروع · ${p.transactions} حركة · ${p.parties} طرف · ${p.officeParties || 0} طرف مكتب · ${p.officeEntries || 0} قيد مكتب · ${p.officeWorkItems || 0} تفصيلة شغل · ${p.attachments} صورة/مرفق · ${p.statements} كشف مقفول`),
       p.exportedAt && h('span', {}, 'تاريخ النسخة: ' + fmtAt(p.exportedAt)),
       h('span', {}, 'قبل الاستبدال هتترفع نسخة أمان من بياناتك الحالية على Drive؛ لو فشلت تتوقف الاستعادة.'),
       h('div', { class: 'drive-actions' }, confirmBtn, cancelBtn)));
