@@ -97,6 +97,32 @@ export function officeLedger(entries, officePartyId) {
   }
   return { due, paid, balance: due - paid };
 }
+// عمر الباقي «علينا» (مستحق − مدفوع موجب): الدفعات تُخصم من
+// أقدم مستحق أولًا، والعمر من تاريخ أقدم مستحق لم يُسدد بعد —
+// فمستحق اليوم بلا دفعة عمره صفر «من اليوم» لا 30 يومًا، ودفعة
+// جزئية قديمة لا تُقدّم عمر مستحق جديد. بلا باقٍ موجب لا عمر.
+export function officeBalanceAge(entries, officePartyId, todayStr) {
+  const mine = (entries || []).filter((e) => live(e) && e.officePartyId === officePartyId);
+  const dateOf = (e) => String(e.date || e.createdAt || todayStr).slice(0, 10);
+  const dues = mine.filter((e) => e.kind === 'due')
+    .sort((a, b) => dateOf(a).localeCompare(dateOf(b)));
+  const pays = mine.filter((e) => e.kind === 'payment')
+    .sort((a, b) => dateOf(b).localeCompare(dateOf(a)));
+  const { balance } = officeLedger(entries, officePartyId);
+  const lastPay = pays[0] ? dateOf(pays[0]) : '';
+  if (balance <= 0) return { balance, days: null, since: '', lastPay };
+  let remainingPaid = pays.reduce((s, e) => s + e.amount, 0);
+  let since = dateOf(dues[dues.length - 1] || { date: todayStr });
+  for (const d of dues) {
+    if (remainingPaid >= d.amount) { remainingPaid -= d.amount; continue; }
+    since = dateOf(d);
+    break;
+  }
+  const dayMs = 86400000;
+  const days = Math.max(0, Math.round(
+    (Date.parse(`${todayStr}T00:00:00Z`) - Date.parse(`${since}T00:00:00Z`)) / dayMs));
+  return { balance, days, since, lastPay };
+}
 
 // ترحيل حركة إلى بند آخر: يغيّر البند فقط ولا يمس المبلغ.
 export function reclassify(tx, newItemId) {

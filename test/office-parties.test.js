@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { officeLedger, officeWorkTotal } from '../src/core/calc.js';
+import { officeLedger, officeBalanceAge, officeWorkTotal } from '../src/core/calc.js';
 import { Repo } from '../src/db/repo.js';
 import { MemoryAdapter } from '../src/db/memory-adapter.js';
 import { STORES, DB_VERSION } from '../src/core/schema.js';
@@ -19,7 +19,7 @@ test('Elshall Office دفتر مستقل يدوي لا يقرأ كشف المش�
   assert.doesNotMatch(office, /partyLedger|contractor_payment|party-form\?office|حسب المشروع|المشروع \(اختياري\)/);
   assert.doesNotMatch(office, /الأكبر باقيًا|office-note|كل المهن/);
   for (const x of ['تصنيف', 'إضافة تصنيف', 'officeCategories', 'addOfficeCategory', 'office-category', 'إضافة نوع تعامل', 'officeKinds', 'addOfficeKind', 'officeKindLabel']) assert.match(office + app, new RegExp(x));
-  for (const x of ['office-reports', 'حسب التصنيف', 'باقي بلا دفعة من 30 يوم', 'دفعات الفترة', 'Elshall-Office.csv']) assert.match(office, new RegExp(x));
+  for (const x of ['office-reports', 'حسب التصنيف', 'باقي حديث', 'باقي من 30 يوم فأكثر', 'الباقي من اليوم', 'دفعات الفترة', 'Elshall-Office.csv']) assert.match(office, new RegExp(x));
   assert.ok(STORES.officeParties && STORES.officeEntries && STORES.officeWorkItems);
   assert.equal(DB_VERSION, 3);
   // قائمة Elshall Office: تصنيف واسم وبجانب كل اسم باقيه، بلا
@@ -27,7 +27,7 @@ test('Elshall Office دفتر مستقل يدوي لا يقرأ كشف المش�
   const list = office.slice(office.indexOf("route(/^\\/office-parties$/"), office.indexOf("route(/^\\/office-party-form"));
   assert.match(list, /office-chip.*partyTrade\(p\)/s);
   assert.match(list, /office-balance.*balanceEl\(balance\)/s);
-  // الباقي من جهة المكتب: موجب أخضر للمكتب (عربون)، وطالب أحمر
+  // الباقي من جهة المكتب: موجب أخضر للمكتب (عربون)، وسالب أحمر
   // علينا، وصفر مسدد هادئ — في القائمة وصفحة الطرف والتقارير.
   const css = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
   for (const x of ['signedMoney', 'balanceEl', 'balanceLabel', 'bal-pos', 'bal-neg', 'bal-zero', 'للمكتب', 'علينا', 'مسدد']) {
@@ -36,6 +36,7 @@ test('Elshall Office دفتر مستقل يدوي لا يقرأ كشف المش�
   assert.match(css, /\.bal-pos\{color:#3ddc84/);
   assert.match(css, /\.bal-neg\{color:#ff7a6b/);
   assert.match(css, /\.bal-zero\{color:var\(--mute\)/);
+  assert.match(office, /balanceLabel = \(b\) => \(b < 0 \? 'للمكتب' : b > 0 \? 'علينا' : 'مسدد'\)/);
   assert.doesNotMatch(office, /مدفوع زيادة/);
   assert.match(list, /#\/office-party\/\$\{p\.id\}/);
   assert.doesNotMatch(list, /إجمالي الباقي|إجمالي المستحق|إجمالي المدفوع|office-stats|آخر دفعة|office-mini|tel:/);
@@ -83,4 +84,30 @@ test('صور فواتير دفتر المكتب في الكارت فقط ولا 
   const atts = [{ id: 'a1', name: 'فاتورة عميل.jpg', mime: 'image/jpeg' },
     { id: 'a2', name: 'فاتورة طرف.jpg', mime: 'image/jpeg', officePartyId: 'o1', partyInvoice: true, internalOffice: true }];
   assert.deepEqual(collectStatementDocuments(tx, atts, []).map((d) => d.id), ['a1']);
+});
+
+
+test('عمر الباقي من أقدم مستحق غير مسدد لا من غياب الدفعة', () => {
+  const today = '2026-12-24';
+  const e = (id, kind, amount, date) => ({ id, officePartyId: 'o1', kind, amount, date });
+  // مستحق اليوم بلا دفعة: من اليوم، لا 30 يومًا.
+  assert.deepEqual(officeBalanceAge([e('a', 'due', 500000, today)], 'o1', today),
+    { balance: 500000, days: 0, since: today, lastPay: '' });
+  // مستحق من 10 أيام وآخر من 40 يومًا بلا دفعة.
+  assert.equal(officeBalanceAge([e('a', 'due', 100, '2026-12-14')], 'o1', today).days, 10);
+  assert.equal(officeBalanceAge([e('a', 'due', 100, '2026-11-14')], 'o1', today).days, 40);
+  // دفعة جزئية قديمة: الباقي من المستحق القديم نفسه.
+  const partial = officeBalanceAge(
+    [e('a', 'due', 1000, '2026-11-14'), e('b', 'payment', 400, '2026-11-20')], 'o1', today);
+  assert.equal(partial.days, 40);
+  assert.equal(partial.lastPay, '2026-11-20');
+  // مستحق قديم سُدد ومستحق جديد اليوم: العمر من الجديد.
+  assert.equal(officeBalanceAge(
+    [e('a', 'due', 1000, '2026-11-14'), e('b', 'payment', 1000, '2026-11-20'),
+     e('c', 'due', 500, today)], 'o1', today).days, 0);
+  // مسدد أو مدفوع زيادة: لا عمر ولا يدخل مجموعات الباقي.
+  assert.equal(officeBalanceAge(
+    [e('a', 'due', 1000, '2026-11-14'), e('b', 'payment', 1000, '2026-11-20')], 'o1', today).days, null);
+  assert.equal(officeBalanceAge(
+    [e('a', 'due', 1000, '2026-11-14'), e('b', 'payment', 1500, '2026-11-20')], 'o1', today).days, null);
 });

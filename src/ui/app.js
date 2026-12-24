@@ -1,7 +1,7 @@
 import { IdbAdapter } from '../db/idb-adapter.js';
 import { Repo, newId } from '../db/repo.js';
 import { TX_TYPES, PROJECT_STATUS, PARTY_KINDS } from '../core/schema.js';
-import { projectSummary, partyLedger, officeLedger, officeWorkTotal, finalStatementSummary, txDiscount, txGross, txNet } from '../core/calc.js';
+import { projectSummary, partyLedger, officeLedger, officeBalanceAge, officeWorkTotal, finalStatementSummary, txDiscount, txGross, txNet } from '../core/calc.js';
 import { toPiasters, formatEGP, normalizeDigits } from '../core/money.js';
 import { buildTransaction, visibleFields, saveExitHash, saveNewHash } from './txform.js';
 import { buildClientStatement, statementShareText, statementPdfBlob, collectStatementDocuments, formatQtyUnit, partyInvoicesPdfBlob } from './statement.js';
@@ -14,7 +14,7 @@ import * as Drive from '../drive.js';
 
 // رقم الإصدار الظاهر في الشارة تحت العنوان. كل نشر جديد يزوّده واحدًا،
 // ويتزامن مع اسم كاش عامل الخدمة في sw.js ونص الشارة في index.html.
-const APP_VERSION = '38';
+const APP_VERSION = '39';
 
 let repo;
 const $ = (id) => document.getElementById(id);
@@ -1276,8 +1276,8 @@ route(/^\/party\/(.+)$/, async (m) => {
 // محمد يضيف الطرف بنفسه، ويحط المستحق له (due) والدفعات
 // (payment) يدويًا، والمستحق/المدفوع/الباقي من قيوده هو فقط.
 // الباقي من جهة المكتب بموجب وسالب: موجب أخضر «للمكتب» (مدفوع
-// له أكثر من المستحق، كعربون، فهو مديون للمكتب)، وطالب أحمر
-// «علينا» (باقي له يطالبنا به)، وصفر «مسدد» بلا لون صارخ.
+// له أكثر من المستحق، كعربون، فهو مديون للمكتب)، وسالب أحمر
+// «علينا» (باقي له عندنا)، وصفر «مسدد» بلا لون صارخ.
 // b هنا باقي الدفتر الخام (مستحق − مدفوع) فإشارة العرض عكسه.
 const balanceClass = (b) => (b < 0 ? 'bal-pos' : b > 0 ? 'bal-neg' : 'bal-zero');
 const signedMoney = (b) => (b < 0 ? '+' : b > 0 ? '-' : '') + money(Math.abs(b));
@@ -1373,7 +1373,7 @@ route(/^\/office-reports$/, async () => {
   const rows = live.map((p) => {
     const pays = entries.filter((e) => e.officePartyId === p.id && !e.archived && e.kind === 'payment')
       .sort((a, b) => (b.date || '').localeCompare(a.date || ''));
-    return { p, l: officeLedger(entries, p.id), lastPay: pays[0]?.date || '' };
+    return { p, l: officeLedger(entries, p.id), lastPay: pays[0]?.date || '', age: officeBalanceAge(entries, p.id, today()) };
   });
   const totalDue = rows.reduce((s, x) => s + x.l.due, 0);
   const totalPaid = rows.reduce((s, x) => s + x.l.paid, 0);
@@ -1394,13 +1394,17 @@ route(/^\/office-reports$/, async () => {
     }
     return [...map.values()].sort((a, b) => (b.due - b.paid) - (a.due - a.paid));
   };
-  const staleRows = () => {
-    const now = Date.now();
-    return rows.filter((x) => x.l.balance > 0).map((x) => ({
-      ...x, days: x.lastPay ? Math.floor((now - new Date(x.lastPay).getTime()) / 86400000) : null,
-    })).filter((x) => x.days === null || x.days >= 30)
-      .sort((a, b) => (b.days ?? 99999) - (a.days ?? 99999));
+  // عمر الباقي من أقدم مستحق غير مسدد (officeBalanceAge):
+  // مستحق اليوم بلا دفعة «من اليوم» في الحديث، لا في 30 يومًا.
+  const ageText = (x) => {
+    const age = x.age.days === 0 ? 'الباقي من اليوم' : x.age.days === 1 ? 'الباقي منذ يوم' : `الباقي منذ ${x.age.days} يوم`;
+    return `${age} • ${x.lastPay ? 'آخر دفعة مسجلة' : 'بلا دفعة بعد'}`;
   };
+  const agedRows = (min, max) => rows
+    .filter((x) => x.l.balance > 0 && x.age.days !== null && x.age.days >= min && x.age.days < max)
+    .sort((a, b) => b.age.days - a.age.days);
+  const recentRows = () => agedRows(0, 30);
+  const staleRows = () => agedRows(30, Infinity);
   const periodPays = () => {
     const days = Number(period.value);
     const from = days ? new Date(Date.now() - days * 86400000).toISOString().slice(0, 10) : '';
@@ -1419,7 +1423,8 @@ route(/^\/office-reports$/, async () => {
     title: 'Elshall Office — تقرير داخلي', date: today(), total: totalDue - totalPaid,
     sections: [
       { heading: 'الباقي حسب التصنيف', rows: groupRows().map((g) => [`${g.name} (${g.count})`, g.due - g.paid]) },
-      { heading: 'باقي بلا دفعة من 30 يوم', rows: staleRows().map((x) => [x.p.name, x.l.balance]) },
+      { heading: 'باقي حديث (أقل من 30 يوم)', rows: recentRows().map((x) => [`${x.p.name} — ${ageText(x)}`, x.l.balance]) },
+      { heading: 'باقي من 30 يوم فأكثر', rows: staleRows().map((x) => [`${x.p.name} — ${ageText(x)}`, x.l.balance]) },
       { heading: 'دفعات الفترة', rows: periodPays().map((e) => [`${live.find((p) => p.id === e.officePartyId)?.name || ''} — ${e.date || ''}`, e.amount]) },
     ],
   });
@@ -1437,17 +1442,21 @@ route(/^\/office-reports$/, async () => {
     }
     if (!byTrade.children.length) byTrade.append(h('div', { class: 'empty' }, 'لا توجد بيانات بعد.'));
     section('حسب التصنيف', byTrade);
-    const stale = h('div', { class: 'card' });
-    for (const x of staleRows()) {
-      const acts = h('div', { class: 'office-mini' });
-      if (x.p.phone) acts.append(officeKey('phone', `اتصال ${x.p.name}`, { href: `tel:${phoneDigits(x.p)}` }),
-        officeKey('whatsapp', `واتساب ${x.p.name}`, { href: waHref(x.p), target: '_blank' }));
-      const row = repRow(x.p.name, `${partyTrade(x.p)} • ${x.days === null ? 'بلا دفعة بعد' : `آخر دفعة من ${x.days} يوم`}`, x.l.balance, acts, true);
-      row.querySelector('.office-rep-main').addEventListener('click', () => { location.hash = `#/office-party/${x.p.id}`; });
-      stale.append(row);
-    }
-    if (!stale.children.length) stale.append(h('div', { class: 'empty' }, 'لا يوجد باقي قديم.'));
-    section('باقي بلا دفعة من 30 يوم', stale);
+    const agedCard = (list, emptyText) => {
+      const card = h('div', { class: 'card' });
+      for (const x of list) {
+        const acts = h('div', { class: 'office-mini' });
+        if (x.p.phone) acts.append(officeKey('phone', `اتصال ${x.p.name}`, { href: `tel:${phoneDigits(x.p)}` }),
+          officeKey('whatsapp', `واتساب ${x.p.name}`, { href: waHref(x.p), target: '_blank' }));
+        const row = repRow(x.p.name, `${partyTrade(x.p)} • ${ageText(x)}`, x.l.balance, acts, true);
+        row.querySelector('.office-rep-main').addEventListener('click', () => { location.hash = `#/office-party/${x.p.id}`; });
+        card.append(row);
+      }
+      if (!card.children.length) card.append(h('div', { class: 'empty' }, emptyText));
+      return card;
+    };
+    section('باقي حديث (أقل من 30 يوم)', agedCard(recentRows(), 'لا يوجد باقي حديث.'));
+    section('باقي من 30 يوم فأكثر', agedCard(staleRows(), 'لا يوجد باقي قديم.'));
     const pays = periodPays();
     const paysCard = h('div', { class: 'card' });
     for (const e of pays.slice(0, 30)) {
