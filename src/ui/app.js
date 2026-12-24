@@ -14,7 +14,7 @@ import * as Drive from '../drive.js';
 
 // رقم الإصدار الظاهر في الشارة تحت العنوان. كل نشر جديد يزوّده واحدًا،
 // ويتزامن مع اسم كاش عامل الخدمة في sw.js ونص الشارة في index.html.
-const APP_VERSION = '37';
+const APP_VERSION = '38';
 
 let repo;
 const $ = (id) => document.getElementById(id);
@@ -144,7 +144,7 @@ const OFFICE_ICONS = {
   x: [['path', { d: 'M6 6l12 12M18 6L6 18' }]],
   list: [['path', { d: 'M9 6h11M9 12h11M9 18h11' }], ['circle', { cx: '4.5', cy: '6', r: '1', fill: 'currentColor' }], ['circle', { cx: '4.5', cy: '12', r: '1', fill: 'currentColor' }], ['circle', { cx: '4.5', cy: '18', r: '1', fill: 'currentColor' }]],
 };
-function officeKey(icon, aria, { href = '', cls = '', target = '' } = {}) {
+function officeKey(icon, aria, { href = '', cls = '', target = '', label = '' } = {}) {
   const el = h(href ? 'a' : 'button', {
     class: 'office-key' + (cls ? ' ' + cls : ''), type: href ? null : 'button',
     href: href || null, target: target || null, rel: target ? 'noopener' : null, 'aria-label': aria,
@@ -162,7 +162,9 @@ function officeKey(icon, aria, { href = '', cls = '', target = '' } = {}) {
     }
     el.append(svg);
   }
-  return el;
+  if (!label) return el;
+  // دلالة مكتوبة تحت الأيقونة غير الفورية (قاعدة محمد 23 ديسمبر)
+  return h('span', { class: 'office-key-wrap' }, el, h('small', { class: 'office-key-label' }, label));
 }
 const pdfMiniIcon = () => h('img', {
   class: 'mini-3d-icon', src: SHARE_ICONS.pdf, alt: '', 'aria-hidden': 'true',
@@ -448,7 +450,7 @@ route(/^\/project-form(?:\/(.+))?$/, async (m) => {
   const f = {
     name: h('input', { value: p.name || '' }), client: h('input', { value: p.client || '' }),
     address: h('input', { value: p.address || '' }),
-    start: h('input', { type: 'date', value: p.startDate || '' }), end: h('input', { type: 'date', value: p.endDate || '' }),
+    start: h('input', { type: 'date', lang: 'en', dir: 'ltr', value: p.startDate || '' }), end: h('input', { type: 'date', lang: 'en', dir: 'ltr', value: p.endDate || '' }),
     budget: h('input', { inputmode: 'decimal', value: p.budget != null ? String(p.budget / 100) : '' }),
     status: select(PROJECT_STATUS.map((s) => [s, STATUS_AR[s]]), p.status),
     notes: h('textarea', {}, p.notes || ''),
@@ -544,7 +546,7 @@ route(/^\/tx\/(.+)$/, async (m, q) => {
     const body = h('div');
     const bind = (el, key) => { el.addEventListener('input', () => { st[key] = el.value; }); return el; };
     body.append(field('المشروع', bind(select(live.map((p) => [p.id, p.name]), st.projectId), 'projectId')));
-    body.append(field('التاريخ', bind(h('input', { type: 'date', value: st.date }), 'date')));
+    body.append(field('التاريخ', bind(h('input', { type: 'date', lang: 'en', dir: 'ltr', value: st.date }), 'date')));
     const typeSel = select(Object.entries(TX_TYPES).map(([k, d]) => [k, d.label]), st.type);
     typeSel.addEventListener('change', () => { st.type = typeSel.value; ls.set('lastType', st.type); draw(); });
     body.append(field('نوع الحركة', typeSel));
@@ -1327,7 +1329,7 @@ route(/^\/office-parties$/, async () => {
   }));
   draw();
   v.append(h('div', { class: 'office-search' }, search,
-      officeKey('chart', 'تقارير Elshall Office', { href: '#/office-reports' }),
+      officeKey('chart', 'تقارير Elshall Office', { href: '#/office-reports', label: 'تقارير' }),
       officeKey('plus', 'طرف / صنايعي جديد', { href: '#/office-party-form', cls: 'pri' })),
     h('div', { class: 'office-list-tools' }, h('div', { class: 'office-category' }, tradeFilter, addCategoryBtn), sortDirBtn), c);
   return { title: 'Elshall Office', view: v };
@@ -1504,12 +1506,12 @@ route(/^\/office-party\/(.+)$/, async (m) => {
     h('div', { class: 'row' }, h('span', { class: 'k' }, balanceLabel(l.balance)), balanceEl(l.balance, 'big')),
     pays[0] ? h('div', { class: 'row' }, h('span', { class: 'k' }, 'آخر دفعة'), h('span', { class: 'num' }, `${pays[0].date || ''} • ${money(pays[0].amount)}`)) : null));
   const acts = h('div', { class: 'office-keys' },
-    officeKey('plus', 'مستحق جديد له', { href: `#/office-entry/${p.id}?kind=due`, cls: 'pri' }),
-    officeKey('wallet', 'دفعة جديدة', { href: `#/office-entry/${p.id}?kind=payment` }),
-    officeKey('list', 'تفاصيل الشغل', { href: `#/office-work/${p.id}` }));
+    officeKey('plus', 'مستحق جديد له', { href: `#/office-entry/${p.id}?kind=due`, cls: 'pri', label: 'مستحق' }),
+    officeKey('wallet', 'دفعة جديدة', { href: `#/office-entry/${p.id}?kind=payment`, label: 'دفعة' }),
+    officeKey('list', 'تفاصيل الشغل', { href: `#/office-work/${p.id}`, label: 'بيان الأعمال' }));
   if (p.phone) acts.append(officeKey('phone', `اتصال ${p.name}`, { href: `tel:${phoneDigits(p)}` }),
     officeKey('whatsapp', `واتساب ${p.name}`, { href: waHref(p), target: '_blank' }));
-  acts.append(officeKey('edit', 'تعديل بيانات الطرف', { href: `#/office-party-form/${p.id}` }));
+  acts.append(officeKey('edit', 'تعديل بيانات الطرف', { href: `#/office-party-form/${p.id}`, label: 'تعديل' }));
   v.append(acts);
   // صور فواتير الطرف في كارت دفتر المكتب فقط: كاميرا أو تحميل،
   // معرض، وطباعة/واتساب/PDF من الكارت — لا تظهر ولا تُطبع مع كشف العميل أبدًا.
@@ -2050,21 +2052,34 @@ route(/^\/settings$/, async () => {
       h('small', {}, 'شرح كل شاشة في مكان واحد')),
     h('span', { class: 'help-entry-arrow', 'aria-hidden': 'true' }, '‹'));
   helpBtn.addEventListener('click', openHelp);
-  return {
-    title: 'الإعدادات',
-    view: h('div', {},
+  // الإعدادات تخصصات كلٌّ يفتح وحده (قاعدة محمد 23 ديسمبر): النسخ
+  // الاحتياطي لا يعرض الصوت، والصوت لا يعرض غيره.
+  const sections = [
+    ['النسخ الاحتياطي', h('div', {},
       h('div', { class: 'card' }, h('div', { class: 'row' }, h('span', { class: 'k' }, 'آخر نسخة احتياطية'), h('span', {}, last ? new Date(last).toLocaleString('ar-EG-u-nu-latn') : 'لا توجد'))),
-      helpBtn,
       h('h2', {}, 'النسخ الاحتياطي على Google Drive'),
       drivePanel(),
       h('h2', {}, 'نسخة JSON يدوية (خطة بديلة)'),
       exp,
-      h('h2', {}, 'الصوت والاهتزاز'),
+      h('h2', {}, 'الاستعادة'), finLabel, fin, imp)],
+    ['الصوت والاهتزاز', h('div', {},
       h('div', { class: 'card' },
         h('label', { class: 'check' }, (() => { const c = h('input', { type: 'checkbox' }); c.checked = prefs.sound(); c.addEventListener('change', () => { ls.set('sound', c.checked ? '1' : '0'); drawSound(); }); return c; })(), ' أصوات الخطوات'),
-        h('label', { class: 'check' }, (() => { const c = h('input', { type: 'checkbox' }); c.checked = prefs.vib(); c.addEventListener('change', () => { ls.set('vib', c.checked ? '1' : '0'); feedback('tap'); }); return c; })(), ' اهتزاز عند الضغط')),
-      h('h2', {}, 'الاستعادة'), finLabel, fin, imp),
+        h('label', { class: 'check' }, (() => { const c = h('input', { type: 'checkbox' }); c.checked = prefs.vib(); c.addEventListener('change', () => { ls.set('vib', c.checked ? '1' : '0'); feedback('tap'); }); return c; })(), ' اهتزاز عند الضغط')))],
+  ];
+  const nav = h('div', { class: 'spec-nav' });
+  const body = h('div', {});
+  const open = (i) => {
+    body.replaceChildren(sections[i][1]);
+    [...nav.children].forEach((b, j) => b.classList.toggle('on', i === j));
   };
+  sections.forEach(([name], i) => {
+    const b = h('button', { class: 'spec-key', type: 'button' }, name);
+    b.addEventListener('click', () => open(i));
+    nav.append(b);
+  });
+  open(0);
+  return { title: 'الإعدادات', view: h('div', {}, nav, body, helpBtn) };
 });
 
 // ---------- شارة الإصدار والتحديث ----------

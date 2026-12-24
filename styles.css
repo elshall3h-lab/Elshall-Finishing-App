@@ -882,3 +882,9 @@ body.cam-open{overflow:hidden}
 
 .office-work-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px}
 .office-work-total{margin-top:14px}
+
+.office-key-wrap{display:inline-flex;flex-direction:column;align-items:center;gap:3px}
+.office-key-label{font-size:11px;line-height:1.2;color:#e2d5b3;white-space:nowrap}
+.spec-nav{display:flex;gap:8px;margin:4px 0 14px}
+.spec-key{flex:1;min-height:44px;border-radius:14px;border:1px solid #4a4433;background:#171a20;color:#f6f0e2;font:inherit;font-weight:700;cursor:pointer}
+.spec-key.on{background:linear-gradient(160deg,var(--gold1),var(--gold2));color:#221a08;border-color:transparent}
