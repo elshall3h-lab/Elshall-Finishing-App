@@ -1,12 +1,14 @@
 import { IdbAdapter } from '../db/idb-adapter.js';
 import { Repo, newId } from '../db/repo.js';
 import { TX_TYPES, PROJECT_STATUS, PARTY_KINDS } from '../core/schema.js';
-import { projectSummary, partyLedger, officeLedger, officeBalanceAge, officeWorkTotal, finalStatementSummary, txDiscount, txGross, txNet } from '../core/calc.js';
+import { projectSummary, partyLedger, officeLedger, officeBalanceAge, officeWorkTotal, finalStatementSummary, txDiscount, txGross, txNet, collectionsAfterLock } from '../core/calc.js';
 import { toPiasters, formatEGP, normalizeDigits } from '../core/money.js';
 import { buildTransaction, visibleFields, saveExitHash, saveNewHash } from './txform.js';
 import { buildClientStatement, statementShareText, statementPdfBlob, collectStatementDocuments, formatQtyUnit, partyInvoicesPdfBlob } from './statement.js';
 import { DETAIL_UNITS, normalizeUnit, qtyLabel, priceLabel, qtyUnitText } from '../core/units.js';
-import { buildInternalReport, reportPdfBlob } from './report.js';
+import { buildInternalReport, reportPdfBlob, officeBalanceDisplay, officeReportRow, officeCsv } from './report.js';
+import { todayLocal, localDateStr } from '../core/date.js';
+import { validateSnapshot } from '../core/snapshot.js';
 import { HELP_SECTIONS, helpSectionForPath } from './help.js';
 import { openDocumentCamera } from './camera.js';
 import { OFFICE_LOGO } from './logo.js';
@@ -14,7 +16,7 @@ import * as Drive from '../drive.js';
 
 // رقم الإصدار الظاهر في الشارة تحت العنوان. كل نشر جديد يزوّده واحدًا،
 // ويتزامن مع اسم كاش عامل الخدمة في sw.js ونص الشارة في index.html.
-const APP_VERSION = '39';
+const APP_VERSION = '40';
 
 let repo;
 const $ = (id) => document.getElementById(id);
@@ -35,7 +37,7 @@ function h(tag, attrs = {}, ...kids) {
 }
 const toast = (msg) => { feedback('ok'); const t = $('toast'); t.textContent = msg; t.classList.add('on'); setTimeout(() => t.classList.remove('on'), 2200); };
 const money = (p) => formatEGP(p);
-const today = () => new Date().toISOString().slice(0, 10);
+const today = todayLocal; // تاريخ محلي لا UTC: فجرًا لا يرجع لأمس
 const typeLabel = (t) => TX_TYPES[t]?.label ?? t;
 const STATUS_AR = { active: 'جارٍ', paused: 'متوقف', done: 'منتهٍ', archived: 'مؤرشف' };
 const KIND_AR = { supplier: 'مورد', craftsman: 'صنايعي', contractor: 'مقاول', other: 'أخرى' };
@@ -92,6 +94,42 @@ function feedback(kind = 'tap') {
     o.connect(g).connect(audioCtx.destination); o.start(); o.stop(audioCtx.currentTime + 0.13);
   } catch {}
 }
+// خانات الأرقام والأسعار والهاتف: لوحة إنجليزية على طول (inputmode/lang/dir)
+// وأي رقم عربي يتحول إنجليزي فورًا أثناء الكتابة أو اللصق، في كل النماذج.
+const NUM_ATTRS = { inputmode: 'decimal', lang: 'en', dir: 'ltr', autocomplete: 'off' };
+const TEL_ATTRS = { type: 'tel', inputmode: 'tel', lang: 'en', dir: 'ltr', autocomplete: 'tel' };
+document.addEventListener('input', (e) => {
+  const el = e.target;
+  if (!el || el.tagName !== 'INPUT') return;
+  if (!el.hasAttribute('inputmode') && el.type !== 'tel') return;
+  const before = el.value;
+  const after = before.replace(/[٠-٩]/g, (d) => '٠١٢٣٤٥٦٧٨٩'.indexOf(d)).replace(/٫/g, '.');
+  if (after === before) return;
+  const pos = el.selectionStart;
+  el.value = after;
+  try { el.setSelectionRange(pos, pos); } catch {}
+}, true);
+// لوحة المفاتيح: ارتفاعها من visualViewport يرفع شريط الحفظ فوقها
+// ويوسّع هامش تمرير الخانات، فلا يغطي الشريط أي خانة مركزة أبدًا.
+function syncKeyboardInset() {
+  const vv = window.visualViewport;
+  const kb = vv ? Math.max(0, window.innerHeight - vv.height - vv.offsetTop) : 0;
+  document.documentElement.style.setProperty('--kb', (kb > 60 ? Math.round(kb) : 0) + 'px');
+}
+if (window.visualViewport) {
+  window.visualViewport.addEventListener('resize', syncKeyboardInset);
+  window.visualViewport.addEventListener('scroll', syncKeyboardInset);
+}
+document.addEventListener('focusin', (e) => {
+  const el = e.target;
+  if (!el || !/INPUT|SELECT|TEXTAREA/.test(el.tagName)) return;
+  setTimeout(() => {
+    const vv = window.visualViewport;
+    const viewH = vv ? vv.height : window.innerHeight;
+    const r = el.getBoundingClientRect();
+    if (r.bottom > viewH - 96 || r.top < 70) el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  }, 320);
+});
 const ls = { get: (k) => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch {} } };
 
 // التسمية مرتبطة بخانتها (for/id) حتى يقرأها قارئ الشاشة والضغط عليها يركّز الخانة.
@@ -210,6 +248,7 @@ function statementPaper(st) {
       st.client && row('العميل', st.client, 'val'),
       st.address && row('العنوان', st.address, 'val'),
       row('التاريخ', st.date, 'val'),
+      st.revision != null && row('نسخة الكشف', String(st.revision), 'val'),
       ...(st.groups || []).map(detailTable),
       ...st.rows.map(([k, v]) => row(k, money(v), (k === 'المحصَّل' || k === 'إجمالي خصومات البنود' || k === 'خصم تسوية الحساب') ? 'pos' : (k === 'الإجمالي النهائي' || k === 'صافي المستحق' ? 'big' : ''))),
       h('div', { class: 'paper-foot' }, 'شكراً لتعاملكم معنا')));
@@ -413,12 +452,59 @@ route(/^\/statements$/, async () => {
   if (!finals.length) c.append(h('div', { class: 'empty' }, 'لا توجد كشوف نهائية مقفولة بعد. اقفل كشفًا من داخل المشروع.'));
   for (const st of finals) {
     const p = projects.find((x) => x.id === st.projectId);
-    c.append(h('a', { class: 'item', href: `#/final/${st.projectId}` },
-      h('div', {}, h('div', {}, p?.name || 'مشروع'), h('div', { class: 'sub' }, `نسخة ${st.revision} • ${new Date(st.approvedAt).toLocaleDateString('ar-EG-u-nu-latn')}`)),
+    c.append(h('a', { class: 'item', href: `#/statement/${st.projectId}/${st.revision}` },
+      h('div', {}, h('div', {}, st.project?.name || p?.name || 'مشروع'), h('div', { class: 'sub' }, `نسخة ${st.revision} • ${new Date(st.approvedAt).toLocaleDateString('ar-EG-u-nu-latn')}`)),
       h('div', { class: 'num' }, money(st.summary.totalAfterProfit ?? st.summary.clientTotal))));
   }
   v.append(c);
   return { title: 'الكشوف النهائية', view: v };
+});
+
+// كشف مقفول يُبنى من لقطته هو: بيانات المشروع ورقم النسخة وتاريخ القفل
+// من النسخة المقفولة لا من المشروع الحي، فتُفتح وتُطبع كما قُفلت.
+// النسخ القديمة قبل تثبيت بيانات المشروع ترجع للحي كحل أخير فقط.
+const lockedStatement = (closed, liveProject, items, liveTxs) => buildClientStatement(
+  closed.project?.name ? closed.project : liveProject,
+  closed.summary,
+  { revision: closed.revision, date: localDateStr(closed.approvedAt),
+    transactions: closed.lines || liveTxs, items });
+// تنبيه تحصيل بعد القفل: صافي النسخة المقفولة لا يشمله فلا يُرسل بثقة.
+const collectionWarning = (closed, txs) => {
+  const after = collectionsAfterLock(txs, closed);
+  if (!after.count) return null;
+  return h('div', { class: 'banner warn-banner', role: 'alert' },
+    `تنبيه: فيه تحصيل بعد قفل نسخة ${closed.revision} بمبلغ ${money(after.amount)} ` +
+    'لا يشمله صافي هذه النسخة. اقفل نسخة جديدة قبل إرسال الكشف للعميل.');
+};
+
+// نسخة مقفولة بعينها: تُفتح وتُطبع وتُشارك كما قُفلت برقمها وبياناتها.
+route(/^\/statement\/([^/]+)\/(\d+)$/, async (m) => {
+  const [project, statements, items, attachments, allTx] = await Promise.all([
+    repo.get('projects', m[1]), repo.list('statements'), repo.list('items'),
+    repo.list('attachments'), repo.list('transactions')]);
+  const closed = statements.find((x) => x.projectId === m[1] && x.kind === 'final'
+    && x.revision === Number(m[2]));
+  if (!closed) return { title: 'غير موجود', view: h('div', { class: 'empty' }, 'النسخة المقفولة غير موجودة.') };
+  const liveTxs = allTx.filter((t) => t.projectId === m[1] && !t.archived);
+  const st = lockedStatement(closed, project, items, liveTxs);
+  const docs = () => collectStatementDocuments(closed.lines || liveTxs, attachments, items);
+  const fileName = `الكشف-النهائي-نسخة-${closed.revision}-${st.projectName}.pdf`;
+  const printBtn = shareKey('print', 'طباعة', 'PDF', 'طباعة النسخة المقفولة');
+  printBtn.addEventListener('click', () => guard(printBtn, async () => {
+    const blob = await statementPdfBlob(st, docs());
+    const url = URL.createObjectURL(blob);
+    if (!window.open(url, '_blank')) await downloadStatementPdf(st, fileName, docs());
+  }));
+  const shareBtn = shareKey('share', 'مشاركة', 'PDF', 'مشاركة PDF النسخة المقفولة', 'main');
+  shareBtn.addEventListener('click', () => guard(shareBtn, () => shareStatementPdf(st, fileName, false, docs())));
+  const waBtn = shareKey('whatsapp', 'واتساب', 'PDF', 'مشاركة PDF النسخة المقفولة واتساب', 'wa-key');
+  waBtn.addEventListener('click', () => guard(waBtn, () => shareStatementPdf(st, fileName, true, docs())));
+  const v = h('div', { class: 'preview-screen' },
+    collectionWarning(closed, liveTxs),
+    h('div', { class: 'share-keys' }, printBtn, shareBtn, waBtn),
+    statementPaper(st),
+    h('a', { class: 'btn', href: '#/statements' }, 'كل الكشوف النهائية'));
+  return { title: `كشف مقفول — نسخة ${closed.revision}`, view: v };
 });
 
 // ---------- المشروعات ----------
@@ -451,7 +537,7 @@ route(/^\/project-form(?:\/(.+))?$/, async (m) => {
     name: h('input', { value: p.name || '' }), client: h('input', { value: p.client || '' }),
     address: h('input', { value: p.address || '' }),
     start: h('input', { type: 'date', lang: 'en', dir: 'ltr', value: p.startDate || '' }), end: h('input', { type: 'date', lang: 'en', dir: 'ltr', value: p.endDate || '' }),
-    budget: h('input', { inputmode: 'decimal', value: p.budget != null ? String(p.budget / 100) : '' }),
+    budget: h('input', { ...NUM_ATTRS, value: p.budget != null ? String(p.budget / 100) : '' }),
     status: select(PROJECT_STATUS.map((s) => [s, STATUS_AR[s]]), p.status),
     notes: h('textarea', {}, p.notes || ''),
   };
@@ -575,9 +661,9 @@ route(/^\/tx\/(.+)$/, async (m, q) => {
         line.unit = normalizeUnit(line.unit);
         const descIn = h('input', { value: line.desc || '', placeholder: 'البيان: باب الغرفة، المطبخ…' });
         const unitSel = select(DETAIL_UNITS, line.unit);
-        const qtyIn = h('input', { inputmode: 'decimal', value: line.qty || '', placeholder: qtyLabel(line.unit) });
-        const priceIn = h('input', { inputmode: 'decimal', value: line.price || '', placeholder: priceLabel(line.unit) });
-        const totalIn = h('input', { inputmode: 'decimal', value: line.total || '', placeholder: 'الإجمالي' });
+        const qtyIn = h('input', { ...NUM_ATTRS, value: line.qty || '', placeholder: qtyLabel(line.unit) });
+        const priceIn = h('input', { ...NUM_ATTRS, value: line.price || '', placeholder: priceLabel(line.unit) });
+        const totalIn = h('input', { ...NUM_ATTRS, value: line.total || '', placeholder: 'الإجمالي' });
         const sync = () => {
           line.desc = descIn.value; line.qty = qtyIn.value; line.price = priceIn.value; line.total = totalIn.value;
           refreshTotal();
@@ -617,7 +703,7 @@ route(/^\/tx\/(.+)$/, async (m, q) => {
     }
     const hasDetailLines = (st.details || []).some((l) => [l.desc, l.qty, l.price, l.total].some((x) => String(x || '').trim() !== ''));
     if (f.includes('amount') && !(f.includes('details') && hasDetailLines)) {
-      const amountIn = bind(h('input', { inputmode: 'decimal', value: st.amount || '' }), 'amount');
+      const amountIn = bind(h('input', { ...NUM_ATTRS, value: st.amount || '' }), 'amount');
       amountIn.addEventListener('input', () => refreshTotal());
       body.append(field(f.includes('details') ? 'السعر فقط دون تفاصيل (ج.م)' : 'المبلغ (ج.م)', amountIn));
     }
@@ -626,7 +712,7 @@ route(/^\/tx\/(.+)$/, async (m, q) => {
     // يظهر فقط لو الخصم أكبر من صفر، ولو صفر أو فاضي يختفي تمامًا.
     let discountSummary;
     if (f.includes('discount')) {
-      const discountIn = bind(h('input', { inputmode: 'decimal', value: st.discount || '', placeholder: 'مثال: 25' }), 'discount');
+      const discountIn = bind(h('input', { ...NUM_ATTRS, value: st.discount || '', placeholder: 'مثال: 25' }), 'discount');
       discountIn.addEventListener('input', () => refreshTotal());
       discountSummary = h('div', { class: 'detail-box discount-box' });
       body.append(
@@ -654,7 +740,7 @@ route(/^\/tx\/(.+)$/, async (m, q) => {
       const openPartyPanel = (party) => {
         const nameIn = h('input', { value: party?.name || '', placeholder: 'اسم الطرف' });
         const kindSel = select(PARTY_KINDS.map((k) => [k, KIND_AR[k]]), party?.kind || 'supplier');
-        const phoneIn = h('input', { type: 'tel', value: party?.phone || '', placeholder: 'رقم الهاتف (اختياري)' });
+        const phoneIn = h('input', { ...TEL_ATTRS, value: party?.phone || '', placeholder: 'رقم الهاتف (اختياري)' });
         const saveParty = h('button', { class: 'btn pri', type: 'button' }, party ? 'حفظ تعديل الطرف' : 'إضافة الطرف واختياره');
         saveParty.addEventListener('click', () => guard(saveParty, async () => {
           const name = nameIn.value.trim();
@@ -887,8 +973,8 @@ route(/^\/statement-preview\/(.+)$/, async (m) => {
   const closed = statements.filter((x) => x.projectId === id && x.kind === 'final')
     .sort((a, b) => b.revision - a.revision)[0];
   const statementDocuments = () => collectStatementDocuments(closed ? (closed.lines || txs) : txs, attachments, items);
-  const pctIn = h('input', { inputmode: 'decimal', placeholder: '10', value: '', 'aria-label': 'نسبة إشراف المكتب للبروفة' });
-  const settleIn = h('input', { inputmode: 'decimal', placeholder: '0', value: '', 'aria-label': 'خصم تسوية الحساب للبروفة بالجنيه' });
+  const pctIn = h('input', { ...NUM_ATTRS, placeholder: '10', value: '', 'aria-label': 'نسبة إشراف المكتب للبروفة' });
+  const settleIn = h('input', { ...NUM_ATTRS, placeholder: '0', value: '', 'aria-label': 'خصم تسوية الحساب للبروفة بالجنيه' });
   const pctBp = () => {
     const raw = String(pctIn.value || '').trim();
     if (raw === '') return 0;
@@ -904,7 +990,7 @@ route(/^\/statement-preview\/(.+)$/, async (m) => {
     } catch { return null; }
   };
   const previewStatement = () => {
-    if (closed) return buildClientStatement(p, closed.summary, { revision: closed.revision, date: closed.approvedAt.slice(0, 10), transactions: closed.lines || txs, items });
+    if (closed) return lockedStatement(closed, p, items, txs);
     const bp = pctBp();
     if (bp == null || bp < 0 || bp > 10000) throw new Error('أدخل نسبة إشراف المكتب بين 0 و 100، أو اتركها فارغة');
     const settle = settlePiasters();
@@ -953,6 +1039,7 @@ route(/^\/statement-preview\/(.+)$/, async (m) => {
     h('div', { class: 'share-keys preview-keys' }, downloadBtn, shareBtn, waBtn));
   const v = h('div', { class: 'preview-screen' },
     tools,
+    closed ? collectionWarning(closed, txs) : null,
     paperBox,
     h('div', { class: 'preview-foot' },
       h('a', { class: 'preview-final', href: `#/final/${id}` }, closed ? 'قفل كشف جديد' : 'قفل الكشف النهائي'),
@@ -972,8 +1059,8 @@ route(/^\/final\/(.+)$/, async (m) => {
   const closed = statements.filter((x) => x.projectId === id && x.kind === 'final')
     .sort((a, b) => b.revision - a.revision)[0];
   const v = h('div');
-  const pctIn = h('input', { inputmode: 'decimal', placeholder: '10', value: '' });
-  const settleIn = h('input', { inputmode: 'decimal', placeholder: '0', value: '', 'aria-label': 'خصم تسوية الحساب بالجنيه' });
+  const pctIn = h('input', { ...NUM_ATTRS, placeholder: '10', value: '' });
+  const settleIn = h('input', { ...NUM_ATTRS, placeholder: '0', value: '', 'aria-label': 'خصم تسوية الحساب بالجنيه' });
   const rows = h('div', { class: 'card' });
   const pctBp = () => {
     const n = Number(String(pctIn.value || '').replace(/[٠-٩]/g, (d) => '٠١٢٣٤٥٦٧٨٩'.indexOf(d)).replace('٫', '.'));
@@ -1031,7 +1118,7 @@ route(/^\/final\/(.+)$/, async (m) => {
   const clientStatement = () => {
     const bp = pctBp();
     const settle = settlePiasters();
-    if (closed && bp == null && settleIn.value.trim() === '') return buildClientStatement(p, closed.summary, { revision: closed.revision, date: closed.approvedAt.slice(0, 10), transactions: closed.lines || txs, items });
+    if (closed && bp == null && settleIn.value.trim() === '') return lockedStatement(closed, p, items, txs);
     if (bp == null || bp < 0 || bp > 10000) throw new Error('اكتب نسبة إشراف المكتب أولًا (أو صفر)، أو اقفل الكشف ثم اطبعه');
     if (settle == null) throw new Error('أدخل خصم تسوية الحساب مبلغًا صحيحًا أو اتركه فارغًا');
     return buildClientStatement(p, finalStatementSummary(txs, bp, settle), { draft: true, transactions: txs, items });
@@ -1048,7 +1135,7 @@ route(/^\/final\/(.+)$/, async (m) => {
     const settle = settlePiasters();
     let st;
     try {
-      if (closed && bp == null && settleIn.value.trim() === '') st = buildClientStatement(p, closed.summary, { revision: closed.revision, date: closed.approvedAt.slice(0, 10), transactions: closed.lines || txs, items });
+      if (closed && bp == null && settleIn.value.trim() === '') st = lockedStatement(closed, p, items, txs);
       else if (bp != null && bp >= 0 && bp <= 10000 && settle != null) st = buildClientStatement(p, finalStatementSummary(txs, bp, settle), { draft: true, transactions: txs, items });
       else st = buildClientStatement(p, finalStatementSummary(txs, 0), { draft: true, transactions: txs, items });
     } catch {
@@ -1089,6 +1176,20 @@ route(/^\/final\/(.+)$/, async (m) => {
   drawPreview();
   if (closed) {
     const sm = closed.summary;
+    const warn = collectionWarning(closed, txs);
+    if (warn) v.append(warn);
+    const versions = statements.filter((x) => x.projectId === id && x.kind === 'final')
+      .sort((a, b) => b.revision - a.revision);
+    if (versions.length > 1) {
+      const vc = h('div', { class: 'card' });
+      for (const ver of versions) {
+        vc.append(h('a', { class: 'item', href: `#/statement/${id}/${ver.revision}` },
+          h('div', {}, h('div', {}, `نسخة ${ver.revision}`),
+            h('div', { class: 'sub' }, new Date(ver.approvedAt).toLocaleDateString('ar-EG-u-nu-latn'))),
+          h('div', { class: 'num' }, money(ver.summary.totalAfterProfit ?? ver.summary.clientTotal))));
+      }
+      v.append(h('h2', {}, 'النسخ المقفولة'), vc);
+    }
     v.append(h('h2', {}, `آخر كشف نهائي مقفول (نسخة ${closed.revision})`),
       h('div', { class: 'card' },
         h('div', { class: 'row' }, h('span', { class: 'k' }, 'تاريخ القفل'), h('span', {}, new Date(closed.approvedAt).toLocaleString('ar-EG-u-nu-latn'))),
@@ -1234,7 +1335,7 @@ route(/^\/parties$/, async () => {
 });
 route(/^\/party-form(?:\/(.+))?$/, async (m, query) => {
   const p = (m[1] && (await repo.get('parties', m[1]))) || { id: newId(), kind: 'supplier' };
-  const name = h('input', { value: p.name || '' }), phone = h('input', { type: 'tel', value: p.phone || '' });
+  const name = h('input', { value: p.name || '' }), phone = h('input', { ...TEL_ATTRS, value: p.phone || '' });
   const kind = select(PARTY_KINDS.map((k) => [k, KIND_AR[k]]), p.kind || 'supplier');
   const trade = select(TRADES.map((t) => [t, t]), partyTrade(p));
   const notes = h('input', { value: p.notes || '', placeholder: 'ملاحظة داخلية اختيارية' });
@@ -1337,7 +1438,7 @@ route(/^\/office-parties$/, async () => {
 route(/^\/office-party-form(?:\/(.+))?$/, async (m) => {
   const p = (m[1] && (await repo.get('officeParties', m[1]))) || { id: newId(), kind: 'supplier' };
   if (m[1] && !p.name) return { title: 'غير موجود', view: h('div', { class: 'empty' }, 'الطرف غير موجود.') };
-  const name = h('input', { value: p.name || '' }), phone = h('input', { type: 'tel', value: p.phone || '' });
+  const name = h('input', { value: p.name || '' }), phone = h('input', { ...TEL_ATTRS, value: p.phone || '' });
   const kinds = await officeKinds([p]);
   const kind = select(kinds.map((k) => [k, officeKindLabel(k)]), p.kind || 'supplier', { 'aria-label': 'نوع التعامل' });
   const addKindBtn = officeKey('plus', 'إضافة نوع تعامل');
@@ -1407,7 +1508,7 @@ route(/^\/office-reports$/, async () => {
   const staleRows = () => agedRows(30, Infinity);
   const periodPays = () => {
     const days = Number(period.value);
-    const from = days ? new Date(Date.now() - days * 86400000).toISOString().slice(0, 10) : '';
+    const from = days ? localDateStr(new Date(Date.now() - days * 86400000)) : '';
     const liveIds = new Set(live.map((p) => p.id));
     return entries.filter((e) => liveIds.has(e.officePartyId) && !e.archived && e.kind === 'payment' && (!from || (e.date || '') >= from))
       .sort((a, b) => (b.date || '').localeCompare(a.date || ''));
@@ -1419,15 +1520,21 @@ route(/^\/office-reports$/, async () => {
     extra, h('div', { class: 'office-balance' }, signed ? balanceEl(amount) : h('span', { class: 'num' }, money(amount)),
       signed ? h('small', { class: balanceClass(amount) }, balanceLabel(amount)) : null));
   const section = (title, card) => { body.append(h('h2', {}, title), card); };
-  const buildRep = () => ({
-    title: 'Elshall Office — تقرير داخلي', date: today(), total: totalDue - totalPaid,
-    sections: [
-      { heading: 'الباقي حسب التصنيف', rows: groupRows().map((g) => [`${g.name} (${g.count})`, g.due - g.paid]) },
-      { heading: 'باقي حديث (أقل من 30 يوم)', rows: recentRows().map((x) => [`${x.p.name} — ${ageText(x)}`, x.l.balance]) },
-      { heading: 'باقي من 30 يوم فأكثر', rows: staleRows().map((x) => [`${x.p.name} — ${ageText(x)}`, x.l.balance]) },
-      { heading: 'دفعات الفترة', rows: periodPays().map((e) => [`${live.find((p) => p.id === e.officePartyId)?.name || ''} — ${e.date || ''}`, e.amount]) },
-    ],
-  });
+  // PDF بنفس إشارة الشاشة وتسميتها (officeReportRow): موجب «للمكتب»
+  // أخضر، سالب «علينا» أحمر، صفر «مسدد» — لا إشارة خام معكوسة.
+  const buildRep = () => {
+    const totalDisp = officeBalanceDisplay(totalDue - totalPaid);
+    return {
+      title: 'Elshall Office — تقرير داخلي', date: today(),
+      total: totalDisp.value, totalLabel: totalDisp.label, totalTone: totalDisp.tone,
+      sections: [
+        { heading: 'الباقي حسب التصنيف', rows: groupRows().map((g) => officeReportRow(`${g.name} (${g.count})`, g.due - g.paid)) },
+        { heading: 'باقي حديث (أقل من 30 يوم)', rows: recentRows().map((x) => officeReportRow(`${x.p.name} — ${ageText(x)}`, x.l.balance)) },
+        { heading: 'باقي من 30 يوم فأكثر', rows: staleRows().map((x) => officeReportRow(`${x.p.name} — ${ageText(x)}`, x.l.balance)) },
+        { heading: 'دفعات الفترة', rows: periodPays().map((e) => [`${live.find((p) => p.id === e.officePartyId)?.name || ''} — ${e.date || ''}`, e.amount]) },
+      ],
+    };
+  };
   const saveBlob = (blob, name) => {
     const url = URL.createObjectURL(blob);
     const a = h('a', { href: url, download: name });
@@ -1485,10 +1592,12 @@ route(/^\/office-reports$/, async () => {
   }));
   const csvBtn = officeKey('download', 'تنزيل CSV حسابات الأطراف');
   csvBtn.addEventListener('click', () => {
-    const esc = (x) => `"${String(x ?? '').replace(/"/g, '""')}"`;
-    const lines = [['الاسم', 'التصنيف', 'الفون', 'المستحق', 'المدفوع', 'الباقي', 'آخر دفعة'].join(','),
-      ...rows.map((x) => [x.p.name, partyTrade(x.p), x.p.phone || '', (x.l.due / 100).toFixed(2), (x.l.paid / 100).toFixed(2), (x.l.balance / 100).toFixed(2), x.lastPay].map(esc).join(','))];
-    saveBlob(new Blob(['\ufeff' + lines.join('\n')], { type: 'text/csv;charset=utf-8' }), 'Elshall-Office.csv');
+    // CSV بنفس إشارة الشاشة وعمود حالة «للمكتب/علينا/مسدد».
+    const csv = officeCsv(rows.map((x) => ({
+      name: x.p.name, trade: partyTrade(x.p), phone: x.p.phone || '',
+      due: x.l.due, paid: x.l.paid, balance: x.l.balance, lastPay: x.lastPay,
+    })));
+    saveBlob(new Blob([csv], { type: 'text/csv;charset=utf-8' }), 'Elshall-Office.csv');
     toast('نزّل CSV حسابات الأطراف');
   });
   v.append(period, body, h('div', { class: 'office-keys' },
@@ -1677,9 +1786,9 @@ route(/^\/office-work-item\/([^/]+)(?:\/(.+))?$/, async (m) => {
     return { title: 'غير موجود', view: h('div', { class: 'empty' }, 'التفصيلة غير موجودة.') };
   }
   const name = h('input', { value: existing?.name || '', placeholder: 'شباك مطبخ' });
-  const qty = h('input', { inputmode: 'decimal', lang: 'en', dir: 'ltr', placeholder: '1',
+  const qty = h('input', { ...NUM_ATTRS, placeholder: '1',
     value: existing ? qtyText(existing.qty) : '' });
-  const price = h('input', { inputmode: 'decimal', lang: 'en', dir: 'ltr', placeholder: '0',
+  const price = h('input', { ...NUM_ATTRS, placeholder: '0',
     value: existing ? String(existing.unitPrice / 100) : '' });
   const date = h('input', { type: 'date', lang: 'en', dir: 'ltr', value: existing?.date || today() });
   const note = h('input', { value: existing?.note || '', placeholder: 'مقاسات / ملاحظة اختيارية' });
@@ -1731,7 +1840,7 @@ route(/^\/office-entry\/([^/]+)(?:\/(.+))?$/, async (m, query) => {
   }
   const kind = select([['due', 'مستحق له'], ['payment', 'دفعة له']],
     existing?.kind || (query?.get('kind') === 'payment' ? 'payment' : 'due'));
-  const amount = h('input', { inputmode: 'decimal', lang: 'en', dir: 'ltr', placeholder: '0',
+  const amount = h('input', { ...NUM_ATTRS, placeholder: '0',
     value: existing ? String(existing.amount / 100) : '' });
   const date = h('input', { type: 'date', lang: 'en', dir: 'ltr', value: existing?.date || today() });
   const method = select(Object.entries(METHOD_AR), existing?.method || 'cash');
@@ -1789,11 +1898,37 @@ async function snapshotForBackup() {
     async ({ blob, ...r }) => ({ ...r, dataUrl: blob ? await blobToDataUrl(blob) : null })));
   return snap;
 }
+function downloadJson(snap, name) {
+  const url = URL.createObjectURL(new Blob([JSON.stringify(snap)], { type: 'application/json' }));
+  const a = h('a', { href: url, download: name });
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+// استعادة آمنة موحدة لملف JSON وDrive: تحقق كامل أولًا، فك الصور،
+// نسخة أمان فعلية من الحالي تُنزَّل ملفًا وتُحفظ داخل القاعدة،
+// ثم استبدال ذرّي. فشل أي خطوة قبل الاستبدال يوقف الكل بلا مساس.
 async function restoreSnapshot(snap) {
-  Drive.previewSnapshot(snap);
-  snap.data.attachments = await Promise.all((snap.data.attachments || []).map(
-    async ({ dataUrl, ...r }) => ({ ...r, blob: dataUrl ? await (await fetch(dataUrl)).blob() : null })));
-  await repo.restore(snap, true);
+  validateSnapshot(snap);
+  const prepared = structuredClone(snap);
+  prepared.data.attachments = await Promise.all((prepared.data.attachments || []).map(
+    async ({ dataUrl, ...r }) => {
+      if (!dataUrl) return { ...r, blob: null };
+      let blob;
+      try { blob = await (await fetch(dataUrl)).blob(); }
+      catch { throw new Error('صورة مرفقة في ملف النسخة تالفة؛ لم تتغير البيانات'); }
+      return { ...r, blob };
+    }));
+  const safety = await snapshotForBackup();
+  validateSnapshot(safety);
+  const safetyName = `نسخة-أمان-قبل-الاستعادة-${today()}.json`;
+  await repo.restore(prepared, true, {
+    // تُنزَّل نسخة الأمان ويُنتظر إتمام التنزيل قبل أي استبدال.
+    onSafety: async () => { downloadJson(safety, safetyName); },
+    // وتُحفظ داخل القاعدة في نفس معاملة الاستبدال إن كان حجمها معقولًا،
+    // فيقدر يرجع لها من الإعدادات لو ضاع الملف المنزَّل.
+    safetySnapshot: JSON.stringify(safety).length < 25 * 1048576 ? safety : null,
+  });
+  toast('تمت الاستعادة — نسخة أمان من بياناتك السابقة نزلت ملفًا ومحفوظة في الإعدادات');
 }
 
 function loadGis() {
@@ -2031,6 +2166,7 @@ function drivePanel() {
 
 route(/^\/settings$/, async () => {
   const last = (await repo.get('meta', 'lastBackupAt'))?.value;
+  const safetyRec = (await repo.get('meta', 'preRestoreSafety'))?.value;
   const exp = h('button', { class: 'btn pri' }, 'حفظ نسخة احتياطية (ملف)');
   exp.addEventListener('click', () => guard(exp, async () => {
     const snap = await snapshotForBackup();
@@ -2049,10 +2185,14 @@ route(/^\/settings$/, async () => {
   const imp = h('button', { class: 'btn bad' }, 'استعادة من ملف نسخة احتياطية');
   imp.addEventListener('click', () => guard(imp, async () => {
     if (!fin.files[0]) throw new Error('اختر ملف النسخة أولاً');
-    const snap = JSON.parse(await fin.files[0].text());
-    if (!confirm('ستُستبدل البيانات الحالية بمحتوى الملف. سيتم حفظ نسخة من الوضع الحالي قبل ذلك. متابعة؟')) return;
+    let snap;
+    try { snap = JSON.parse(await fin.files[0].text()); }
+    catch { throw new Error('الملف تالف أو ليس JSON صالحًا؛ لم تتغير البيانات'); }
+    // تحقق كامل ومعاينة قبل التأكيد وقبل مسح أي شيء.
+    const p = Drive.previewSnapshot(snap);
+    if (!confirm(`ستُستبدل البيانات الحالية بمحتوى الملف: ${p.projects} مشروع و${p.transactions} حركة و${p.attachments} صورة/مرفق و${p.statements} كشف مقفول. قبل الاستبدال هتنزل نسخة أمان من بياناتك الحالية ملفًا وتتحفظ في الإعدادات. متابعة؟`)) return;
     await restoreSnapshot(snap);
-    toast('تمت الاستعادة'); location.hash = '#/';
+    location.hash = '#/';
   }));
   // بند المساعدة والدعم في الإعدادات يفتح نفس شيت زر «؟» في الترويسة.
   const helpBtn = h('button', { class: 'btn help-entry', type: 'button' },
@@ -2070,7 +2210,21 @@ route(/^\/settings$/, async () => {
       drivePanel(),
       h('h2', {}, 'نسخة JSON يدوية (خطة بديلة)'),
       exp,
-      h('h2', {}, 'الاستعادة'), finLabel, fin, imp)],
+      h('h2', {}, 'الاستعادة'), finLabel, fin, imp,
+      ...(safetyRec?.snapshot ? [
+        h('h2', {}, 'نسخة أمان قبل آخر استعادة'),
+        h('div', { class: 'card' }, h('div', { class: 'row' },
+          h('span', { class: 'k' }, 'اتحفظت'),
+          h('span', {}, new Date(safetyRec.at).toLocaleString('ar-EG-u-nu-latn')))),
+        (() => {
+          const b = h('button', { class: 'btn' }, 'تنزيل نسخة الأمان قبل آخر استعادة');
+          b.addEventListener('click', () => {
+            downloadJson(safetyRec.snapshot, `نسخة-أمان-قبل-الاستعادة-${localDateStr(safetyRec.at)}.json`);
+            toast('نزّل ملف نسخة الأمان');
+          });
+          return b;
+        })(),
+      ] : []))],
     ['الصوت والاهتزاز', h('div', {},
       h('div', { class: 'card' },
         h('label', { class: 'check' }, (() => { const c = h('input', { type: 'checkbox' }); c.checked = prefs.sound(); c.addEventListener('change', () => { ls.set('sound', c.checked ? '1' : '0'); drawSound(); }); return c; })(), ' أصوات الخطوات'),

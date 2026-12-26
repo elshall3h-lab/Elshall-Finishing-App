@@ -12,6 +12,7 @@ import { TX_TYPES } from '../core/schema.js';
 import { txGross, txDiscount } from '../core/calc.js';
 import { normalizeUnit, qtyUnitText, formatQtyNumber } from '../core/units.js';
 import { OFFICE_LOGO, OFFICE_LOGO_WATERMARK } from './logo.js';
+import { todayLocal } from '../core/date.js';
 
 const isCost = (tx) => TX_TYPES[tx?.type]?.kind === 'cost';
 const clean = (v) => String(v || '').trim();
@@ -116,11 +117,11 @@ export function buildClientStatement(project, summary, {
   const allocated = allocate(grossItemsTotal, flatRows.map((r) => r.weight));
   flatRows.forEach((row, i) => {
     row.amount = allocated[i] || 0;
-    row.unitPrice = row.qty
-      ? row.amount / row.qty
-      : (row.sourceUnitPrice && row.weight > 0
-        ? row.sourceUnitPrice * (row.amount / row.weight)
-        : null);
+    // سعر الوحدة كما أُدخل وكما في فاتورة المورد: لا يُعاد حسابه من
+    // الإجمالي المعدّل فيخالف المدخل. الاشتقاق فقط لو لم يُدخل سعر أصلًا.
+    row.unitPrice = row.sourceUnitPrice != null
+      ? row.sourceUnitPrice
+      : (row.qty ? row.amount / row.qty : null);
     row.group.grossSubtotal += row.amount;
     delete row.weight;
     delete row.sourceUnitPrice;
@@ -135,12 +136,13 @@ export function buildClientStatement(project, summary, {
     }));
 
   return {
-    title: draft ? 'الكشف النهائي — بروفة' : 'الكشف النهائي',
+    title: draft ? 'الكشف النهائي — بروفة'
+      : (revision != null ? `الكشف النهائي — نسخة ${revision}` : 'الكشف النهائي'),
     draft,
     projectName: project?.name || '',
     client: project?.client || '',
     address: project?.address || '',
-    date: date || new Date().toISOString().slice(0, 10),
+    date: date || todayLocal(),
     revision: revision ?? null,
     groups,
     itemsTotal,
@@ -383,6 +385,7 @@ export async function statementPdfBlob(st, documents = []) {
   if (st.client) info.push(['العميل', st.client]);
   if (st.address) info.push(['العنوان', st.address]);
   info.push(['التاريخ', st.date]);
+  if (st.revision != null) info.push(['نسخة الكشف', String(st.revision)]);
 
   for (const group of st.groups || []) {
     blocks.push({ kind: 'group', text: group.name, height: 52 });
@@ -477,7 +480,10 @@ export async function statementPdfBlob(st, documents = []) {
       x.save(); x.translate(W / 2, 625); x.rotate(Math.PI / 4); x.fillRect(-10, -10, 20, 20); x.restore();
       // عنوان الكشف في شريط ذهبي فاتح
       x.font = '700 34px Cairo, Tahoma, sans-serif';
-      const titleW = Math.max(360, x.measureText(st.title).width + 90);
+      while (x.measureText(st.title).width > W - 340 && parseInt(x.font) > 22) {
+        x.font = `700 ${parseInt(x.font) - 2}px Cairo, Tahoma, sans-serif`;
+      }
+      const titleW = Math.min(W - 180, Math.max(360, x.measureText(st.title).width + 90));
       x.fillStyle = '#f6ecd2';
       x.beginPath(); x.roundRect(W / 2 - titleW / 2, 660, titleW, 72, 36); x.fill();
       x.strokeStyle = '#c9a24b'; x.lineWidth = 2;
@@ -490,34 +496,52 @@ export async function statementPdfBlob(st, documents = []) {
       x.fillText('المشروع', W / 2, 825);
       x.fillStyle = '#1c1f24';
       x.font = '700 58px Cairo, Tahoma, sans-serif';
-      wrapText(x, String(project), W - 260).slice(0, 2)
+      let projectLines = wrapText(x, String(project), W - 260);
+      while (projectLines.length > 2 && parseInt(x.font) > 34) {
+        x.font = `700 ${parseInt(x.font) - 6}px Cairo, Tahoma, sans-serif`;
+        projectLines = wrapText(x, String(project), W - 260);
+      }
+      projectLines.slice(0, 3)
         .forEach((line, i) => x.fillText(line, W / 2, 900 + i * 72));
-      // بطاقة بيانات المشروع
+      // بطاقة بيانات المشروع: تبدأ بعد اسم المشروع مهما طال
       const cardX = 170, cardW = W - 340, rowH = 96;
-      const cardY = 1045;
+      const cardY = 1045 + Math.max(0, projectLines.length - 1) * 72;
+      // قيمة طويلة (عنوان مثلًا) تلتف داخل البطاقة بارتفاع ديناميكي،
+      // لا تخرج عن البطاقة ولا عن الصفحة.
+      x.font = '700 33px Cairo, Tahoma, sans-serif';
+      const cardRows = rest.map(([label, value]) => ({
+        label,
+        lines: wrapText(x, String(value), cardW - 300),
+      }));
+      const cardH = cardRows.reduce((sum, r) => sum + Math.max(rowH, r.lines.length * 44 + 52), 0) + 40;
       x.fillStyle = '#faf7ee';
-      x.beginPath(); x.roundRect(cardX, cardY, cardW, rowH * rest.length + 40, 22); x.fill();
+      x.beginPath(); x.roundRect(cardX, cardY, cardW, cardH, 22); x.fill();
       x.strokeStyle = '#e0d6ba'; x.lineWidth = 2;
-      x.beginPath(); x.roundRect(cardX, cardY, cardW, rowH * rest.length + 40, 22); x.stroke();
+      x.beginPath(); x.roundRect(cardX, cardY, cardW, cardH, 22); x.stroke();
       let cy = cardY + 20;
-      rest.forEach(([label, value], i) => {
+      cardRows.forEach(({ label, lines }, i) => {
+        const h = Math.max(rowH, lines.length * 44 + 52);
         x.font = '700 27px Cairo, Tahoma, sans-serif';
         x.fillStyle = '#8a6d1f'; x.textAlign = 'right';
         x.fillText(label, cardX + cardW - 42, cy + 60);
         x.font = '700 33px Cairo, Tahoma, sans-serif';
         x.fillStyle = '#1c1f24'; x.textAlign = 'left';
-        x.fillText(String(value), cardX + 42, cy + 60);
-        cy += rowH;
-        if (i < rest.length - 1) {
+        lines.forEach((line, li) => x.fillText(line, cardX + 42, cy + 60 + li * 44));
+        cy += h;
+        if (i < cardRows.length - 1) {
           x.strokeStyle = '#e7dcbd'; x.lineWidth = 1;
           x.beginPath(); x.moveTo(cardX + 34, cy + 6); x.lineTo(cardX + cardW - 34, cy + 6); x.stroke();
         }
       });
       x.textAlign = 'center'; x.fillStyle = '#6b6250';
       x.font = '400 26px Cairo, Tahoma, sans-serif';
-      x.fillText('تفاصيل البنود والمستندات المرفقة في الصفحات التالية', W / 2, cy + 105);
-      x.strokeStyle = '#c9a24b'; x.lineWidth = 2;
-      x.beginPath(); x.moveTo(W / 2 - 150, cy + 140); x.lineTo(W / 2 + 150, cy + 140); x.stroke();
+      // التذييل لا يزاحم رقم الصفحة مهما طالت بطاقة البيانات
+      const noteY = Math.min(cy + 105, H - 175);
+      if (noteY > cy + 55) x.fillText('تفاصيل البنود والمستندات المرفقة في الصفحات التالية', W / 2, noteY);
+      if (noteY + 35 < H - 120) {
+        x.strokeStyle = '#c9a24b'; x.lineWidth = 2;
+        x.beginPath(); x.moveTo(W / 2 - 150, noteY + 35); x.lineTo(W / 2 + 150, noteY + 35); x.stroke();
+      }
       x.fillStyle = '#6b6250';
       x.font = '400 24px Cairo, Tahoma, sans-serif';
       x.fillText(`صفحة 1 من ${pages.length + docCanvases.length}`, W / 2, H - 92);

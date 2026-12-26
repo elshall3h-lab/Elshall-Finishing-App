@@ -20,9 +20,18 @@ test('أسماء نسخ مؤرخة ونسخة أمان قبل الاستعادة
 });
 
 test('معاينة الاستعادة تعدّ المحتوى وترفض ملفًا غريبًا', () => {
-  const snap = { app: 'finishing-app', exportedAt: '2026-12-19T21:00:00.000Z', data: {
-    projects: [{}], transactions: [{}, {}], parties: [{}], items: [],
-    statements: [{}], attachments: [{}, {}, {}], officeParties: [{}], officeEntries: [{}, {}] } };
+  const snap = { app: 'finishing-app', version: 1, exportedAt: '2026-12-19T21:00:00.000Z', data: {
+    projects: [{ id: 'p1', name: 'مشروع' }],
+    transactions: [
+      { id: 't1', projectId: 'p1', type: 'petty', amount: 100 },
+      { id: 't2', projectId: 'p1', type: 'petty', amount: 200 }],
+    parties: [{ id: 'x1', name: 'طرف' }], items: [],
+    statements: [{ id: 'p1:final:1', projectId: 'p1', kind: 'final', revision: 1, summary: {} }],
+    attachments: [{ id: 'a1' }, { id: 'a2' }, { id: 'a3' }],
+    officeParties: [{ id: 'o1', name: 'طرف مكتب' }],
+    officeEntries: [
+      { id: 'e1', officePartyId: 'o1', kind: 'due', amount: 100, date: '2026-12-01' },
+      { id: 'e2', officePartyId: 'o1', kind: 'payment', amount: 50, date: '2026-12-02' }] } };
   assert.deepEqual(D.previewSnapshot(snap), {
     exportedAt: '2026-12-19T21:00:00.000Z', projects: 1, transactions: 2,
     parties: 1, items: 0, statements: 1, attachments: 3, officeParties: 1, officeEntries: 2, officeWorkItems: 0 });
@@ -33,7 +42,8 @@ test('معاينة الاستعادة تعدّ المحتوى وترفض ملف�
 
 test('عميل Drive بمحاكاة: مجلد وفهرس ورفع وقائمة وتنزيل', async () => {
   const calls = [];
-  const payload = JSON.stringify({ app: 'finishing-app', data: { projects: [{}], transactions: [] } });
+  const payload = JSON.stringify({ app: 'finishing-app', version: 1,
+    data: { projects: [{ id: 'p1', name: 'مشروع' }], transactions: [] } });
   const fetchMock = async (url, opts = {}) => {
     calls.push({ url, opts });
     const json = (body) => ({ ok: true, status: 200, json: async () => body,

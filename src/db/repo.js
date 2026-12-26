@@ -4,6 +4,7 @@
 
 import { STORES, TX_TYPES, DEFAULT_ITEMS } from '../core/schema.js';
 import { buildStatementSnapshot } from '../core/calc.js';
+import { validateSnapshot } from '../core/snapshot.js';
 
 export const newId = () =>
   globalThis.crypto?.randomUUID?.() ??
@@ -133,18 +134,38 @@ export class Repo {
   async exportAll() {
     const data = {};
     for (const s of Object.keys(STORES)) data[s] = await this.a.list(s);
+    // نسخة أمان ما قبل الاستعادة محلية فقط: لا تدخل النسخ الاحتياطية
+    // حتى لا تتضخم النسخ بنسخة داخل نسخة كل مرة.
+    data.meta = data.meta.filter((r) => r.id !== 'preRestoreSafety');
     return { app: 'finishing-app', version: 1, exportedAt: this.now(), data };
   }
 
-  // الاستعادة تأخذ نسخة من الوضع الحالي أولاً، وتتطلب تأكيداً.
-  async restore(snapshot, confirmed) {
+  // الاستعادة الآمنة بترتيب لا يقبل المساومة:
+  // 1) تحقق كامل من بنية الملف قبل لمس أي بيان.
+  // 2) نسخة أمان فعلية من الحالي عبر onSafety (تنزيل ملف و/أو رفع Drive)
+  //    ويُنتظر نجاحها؛ فشلها يوقف الاستعادة والبيانات كما هي.
+  // 3) استبدال ذرّي بمعاملة واحدة (replaceAll) ومعه نسخة الأمان محفوظة
+  //    في meta داخل نفس المعاملة إن مرّرها المستدعي، فلا نصف ممسوح أبدًا.
+  async restore(snapshot, confirmed, { onSafety = null, safetySnapshot = null } = {}) {
     if (!confirmed) throw new Error('يلزم تأكيد المستخدم قبل الاستعادة');
-    if (snapshot?.app !== 'finishing-app') throw new Error('ملف نسخة احتياطية غير صالح');
-    await this.backup('before-restore');
-    for (const s of Object.keys(STORES)) {
-      await this.a.clear(s);
-      for (const rec of snapshot.data[s] || []) await this.a.put(s, rec);
+    validateSnapshot(snapshot);
+    if (safetySnapshot) validateSnapshot(safetySnapshot);
+    const safety = safetySnapshot || await this.exportAll();
+    if (onSafety) await onSafety(safety);
+    else if (this.onBackup) await this.onBackup({ ...safety, reason: 'before-restore' });
+    const data = {};
+    for (const s of Object.keys(STORES)) data[s] = snapshot.data[s] || [];
+    if (safetySnapshot) {
+      // أحدث نسخة أمان تحل محل أي واحدة قديمة داخل الملف المستعاد نفسه.
+      data.meta = [
+        ...data.meta.filter((r) => r.id !== 'preRestoreSafety'),
+        { id: 'preRestoreSafety', value: { at: this.now(), snapshot: safetySnapshot } },
+      ];
     }
+    if (typeof this.a.replaceAll !== 'function') {
+      throw new Error('محرك التخزين لا يدعم الاستعادة الذرّية؛ لم تتغير البيانات');
+    }
+    await this.a.replaceAll(data);
   }
 
   // اعتماد كشف: يثبّت لقطة بالأرقام، والنسخة الجديدة تأخذ رقم تعديل أعلى.

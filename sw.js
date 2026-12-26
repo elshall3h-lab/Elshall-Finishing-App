@@ -2,11 +2,11 @@
 // ينتظر ضغطة «تحديث» في الشارة تحت العنوان ولا يفعّل نفسه صامتًا
 // (قاعدة محمد 22 ديسمبر 2026). البيانات نفسها في IndexedDB وليست هنا.
 // رقم الكاش يتزامن مع APP_VERSION في src/ui/app.js وشارة index.html.
-const CACHE = 'finishing-shell-iphone-v39';
+const CACHE = 'finishing-shell-iphone-v40';
 const FILES = [
   './', './index.html', './styles.css', './manifest.webmanifest',
   './src/ui/app.js', './src/ui/camera.js', './src/ui/vendor/scanic.js', './src/ui/vendor/pdf.min.mjs', './src/ui/vendor/pdf.worker.min.mjs', './src/drive.js', './src/ui/txform.js', './src/ui/statement.js', './src/ui/report.js', './src/ui/help.js',
-  './src/core/money.js', './src/core/schema.js', './src/core/calc.js', './src/core/units.js',
+  './src/core/money.js', './src/core/schema.js', './src/core/calc.js', './src/core/units.js', './src/core/date.js', './src/core/snapshot.js',
   './src/db/repo.js', './src/db/idb-adapter.js',
   './icons/icon-512.png?v=11', './icons/icon-192.png?v=11', './icons/icon-180.png?v=11', './icons/favicon-32.png?v=11',
   './src/ui/logo.js',

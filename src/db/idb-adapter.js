@@ -37,4 +37,27 @@ export class IdbAdapter {
   list(store) { return this._tx(store, 'readonly', (os) => os.getAll()); }
   delete(store, id) { return this._tx(store, 'readwrite', (os) => os.delete(id)); }
   clear(store) { return this._tx(store, 'readwrite', (os) => os.clear()); }
+
+  // استبدال القاعدة كلها في معاملة IndexedDB واحدة: مسح وكتابة كل
+  // المخازن معًا، وأي خطأ في النص يلغي المعاملة كلها فتبقى البيانات
+  // القديمة كما هي — لا قاعدة نصف ممسوحة أبدًا.
+  replaceAll(data) {
+    const stores = Object.keys(STORES);
+    return new Promise((resolve, reject) => {
+      const tx = this.db.transaction(stores, 'readwrite');
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error || new Error('أُلغيت الاستعادة ولم تتغير البيانات'));
+      try {
+        for (const store of stores) {
+          const os = tx.objectStore(store);
+          os.clear();
+          for (const rec of data[store] || []) os.put(rec);
+        }
+      } catch (e) {
+        try { tx.abort(); } catch {}
+        reject(e);
+      }
+    });
+  }
 }

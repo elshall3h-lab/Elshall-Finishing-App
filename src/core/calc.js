@@ -175,8 +175,27 @@ export function buildStatementSnapshot({ project, transactions, items = [], feeS
     kind,
     revision,
     approvedAt: now,
+    // بيانات المشروع كما كانت وقت القفل: النسخة المقفولة تُفتح وتُطبع
+    // كما سُلّمت حتى لو تغيّر اسم المشروع أو العميل أو العنوان بعدها.
+    project: { name: project.name || '', client: project.client || '', address: project.address || '' },
     summary,
     // اسم البند داخل اللقطة حتى يبقى الكشف المقفول ثابتًا لو تغيّر اسم البند بعد القفل.
     lines: transactions.filter(live).map((t) => ({ ...t, itemName: t.itemName || itemName[t.itemId] || undefined })),
   };
+}
+
+// تحصيل دخل بعد قفل نسخة: صافي النسخة المقفولة لا يشمله، فلا يُرسل
+// بثقة على أنه الأحدث. يرجع مجموع وعدد التحصيلات الحية بعد وقت القفل
+// (بوقت الإنشاء إن وجد، وإلا بتاريخ الحركة بعد يوم القفل).
+export function collectionsAfterLock(transactions, closed) {
+  if (!closed?.approvedAt) return { amount: 0, count: 0 };
+  const approvedDay = String(closed.approvedAt).slice(0, 10);
+  let amount = 0, count = 0;
+  for (const t of transactions || []) {
+    if (!live(t) || kindOf(t) !== 'collection' || t.projectId !== closed.projectId) continue;
+    const after = t.createdAt ? String(t.createdAt) > String(closed.approvedAt)
+      : String(t.date || '') > approvedDay;
+    if (after) { amount += t.amount || 0; count++; }
+  }
+  return { amount, count };
 }

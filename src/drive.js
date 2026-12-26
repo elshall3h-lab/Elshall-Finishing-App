@@ -3,6 +3,8 @@
 // صلاحية drive.file فقط، والتوكن في الذاكرة فقط (لا يُحفظ أبدًا).
 // نفس نمط يومية الشال، وJSON اليدوي باقٍ خطة بديلة.
 
+import { validateSnapshot } from './core/snapshot.js';
+
 export const DEFAULT_CLIENT_ID = '446468740090-2jvm089jmoiqjtsjql597ls96d8g1go3.apps.googleusercontent.com';
 export const SCOPE = 'https://www.googleapis.com/auth/drive.file';
 export const CFG_KEY = 'finishing-drive-config-v1';
@@ -60,19 +62,16 @@ export function createScheduler(run, delay = 15000, setT = setTimeout, clearT = 
   };
 }
 
-// معاينة نسخة قبل الاستعادة: تحقق من أنها نسخة مشروعات التشطيب فعلًا،
-// وعدّ محتواها ليعرض على المستخدم قبل أي استبدال.
+// معاينة نسخة قبل الاستعادة: تحقق كامل من بنيتها أولًا (ملف تالف
+// يُرفض هنا قبل أي استبدال)، ثم عدّ محتواها ليعرض على المستخدم.
 export function previewSnapshot(snap) {
-  if (!snap || snap.app !== 'finishing-app' || !snap.data ||
-      !Array.isArray(snap.data.projects) || !Array.isArray(snap.data.transactions)) {
-    throw new Error('الملف مش نسخة صالحة لمشروعات التشطيب');
-  }
-  const n = (k) => (Array.isArray(snap.data[k]) ? snap.data[k].length : 0);
+  const counts = validateSnapshot(snap);
   return {
     exportedAt: snap.exportedAt || '',
-    projects: n('projects'), transactions: n('transactions'), parties: n('parties'),
-    items: n('items'), statements: n('statements'), attachments: n('attachments'),
-    officeParties: n('officeParties'), officeEntries: n('officeEntries'), officeWorkItems: n('officeWorkItems'),
+    projects: counts.projects, transactions: counts.transactions, parties: counts.parties,
+    items: counts.items, statements: counts.statements, attachments: counts.attachments,
+    officeParties: counts.officeParties, officeEntries: counts.officeEntries,
+    officeWorkItems: counts.officeWorkItems,
   };
 }
 
