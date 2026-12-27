@@ -16,7 +16,7 @@ import * as Drive from '../drive.js';
 
 // رقم الإصدار الظاهر في الشارة تحت العنوان. كل نشر جديد يزوّده واحدًا،
 // ويتزامن مع اسم كاش عامل الخدمة في sw.js ونص الشارة في index.html.
-const APP_VERSION = '40';
+const APP_VERSION = '41';
 
 let repo;
 const $ = (id) => document.getElementById(id);
@@ -111,24 +111,29 @@ document.addEventListener('input', (e) => {
 }, true);
 // لوحة المفاتيح: ارتفاعها من visualViewport يرفع شريط الحفظ فوقها
 // ويوسّع هامش تمرير الخانات، فلا يغطي الشريط أي خانة مركزة أبدًا.
+// سبب قفزة v40: --kb كان يطرح offsetTop ويتحدث مع تمرير visualViewport
+// نفسه، فكل تمرير من سفاري غيّر --kb فغيّر هامش التمرير فقفز النموذج.
+// الآن الارتفاع ثابت من فرق النافذتين فقط وعلى resize وحده، بلا scroll.
 function syncKeyboardInset() {
   const vv = window.visualViewport;
-  const kb = vv ? Math.max(0, window.innerHeight - vv.height - vv.offsetTop) : 0;
+  const kb = vv ? Math.max(0, window.innerHeight - vv.height) : 0;
   document.documentElement.style.setProperty('--kb', (kb > 60 ? Math.round(kb) : 0) + 'px');
 }
-if (window.visualViewport) {
-  window.visualViewport.addEventListener('resize', syncKeyboardInset);
-  window.visualViewport.addEventListener('scroll', syncKeyboardInset);
-}
+if (window.visualViewport) window.visualViewport.addEventListener('resize', syncKeyboardInset);
 document.addEventListener('focusin', (e) => {
   const el = e.target;
   if (!el || !/INPUT|SELECT|TEXTAREA/.test(el.tagName)) return;
+  // لا تمرير إلا لو الخانة محجوبة فعلًا تحت شريط الحفظ/الكيبورد،
+  // وبأقل قدر وبلا قفزة للمنتصف: خانة الاسم الظاهرة لا تتحرك أصلًا.
   setTimeout(() => {
+    if (document.activeElement !== el) return;
     const vv = window.visualViewport;
-    const viewH = vv ? vv.height : window.innerHeight;
+    const visibleBottom = vv ? vv.offsetTop + vv.height : window.innerHeight;
     const r = el.getBoundingClientRect();
-    if (r.bottom > viewH - 96 || r.top < 70) el.scrollIntoView({ block: 'center', behavior: 'smooth' });
-  }, 320);
+    const obscuredBy = r.bottom - (visibleBottom - 84);
+    if (obscuredBy > 0) window.scrollBy({ top: obscuredBy, behavior: 'auto' });
+    else if (r.top < 64) window.scrollBy({ top: r.top - 64, behavior: 'auto' });
+  }, 350);
 });
 const ls = { get: (k) => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch {} } };
 
@@ -182,6 +187,38 @@ const OFFICE_ICONS = {
   x: [['path', { d: 'M6 6l12 12M18 6L6 18' }]],
   list: [['path', { d: 'M9 6h11M9 12h11M9 18h11' }], ['circle', { cx: '4.5', cy: '6', r: '1', fill: 'currentColor' }], ['circle', { cx: '4.5', cy: '12', r: '1', fill: 'currentColor' }], ['circle', { cx: '4.5', cy: '18', r: '1', fill: 'currentColor' }]],
 };
+// اختيار المستندات قبل الطباعة (قرار 26 ديسمبر): كل البوابات ما عدا
+// بوابة المكتب تطبع كل المستندات مع ميزة اختيار متوفرة — الكل مختار
+// افتراضيًا ويقدر يلغي أي مستند. صور فواتير Office لا تدخل هنا أصلًا
+// لأن collectStatementDocuments يستبعدها.
+const downloadBlob = (blob, name) => { const url = URL.createObjectURL(blob); const a = h('a', { href: url, download: name }); document.body.append(a); a.click(); a.remove(); };
+function docPicker(docsFn) {
+  const box = h('section', { class: 'doc-picker', 'aria-label': 'اختيار المستندات للطباعة' });
+  const draw = () => {
+    const docs = docsFn();
+    box.replaceChildren();
+    if (!docs.length) { box.append(h('div', { class: 'doc-picker-head' }, 'المستندات: لا توجد')); return; }
+    const count = h('span', { class: 'doc-count' });
+    const update = () => { count.textContent = `${box.querySelectorAll('input:checked').length}/${docs.length} مختار`; };
+    const all = h('button', { class: 'doc-mini', type: 'button' }, 'الكل');
+    const none = h('button', { class: 'doc-mini', type: 'button' }, 'لا شيء');
+    all.addEventListener('click', () => { box.querySelectorAll('input').forEach((i) => { i.checked = true; }); update(); });
+    none.addEventListener('click', () => { box.querySelectorAll('input').forEach((i) => { i.checked = false; }); update(); });
+    box.append(h('div', { class: 'doc-picker-head' },
+      h('span', {}, 'المستندات مع الطباعة'), count, all, none));
+    for (const d of docs) {
+      const cb = h('input', { type: 'checkbox', checked: true, 'data-doc-id': d.id, 'aria-label': d.caption || d.name });
+      cb.addEventListener('change', update);
+      box.append(h('label', { class: 'doc-row' }, cb,
+        h('span', { class: 'doc-name' }, d.caption || d.name)));
+    }
+    update();
+  };
+  draw();
+  return { el: box, redraw: draw,
+    selected: () => { const ids = new Set([...box.querySelectorAll('input:checked')].map((i) => i.dataset.docId));
+      return docsFn().filter((d) => ids.has(d.id)); } };
+}
 function officeKey(icon, aria, { href = '', cls = '', target = '', label = '' } = {}) {
   const el = h(href ? 'a' : 'button', {
     class: 'office-key' + (cls ? ' ' + cls : ''), type: href ? null : 'button',
@@ -487,7 +524,9 @@ route(/^\/statement\/([^/]+)\/(\d+)$/, async (m) => {
   if (!closed) return { title: 'غير موجود', view: h('div', { class: 'empty' }, 'النسخة المقفولة غير موجودة.') };
   const liveTxs = allTx.filter((t) => t.projectId === m[1] && !t.archived);
   const st = lockedStatement(closed, project, items, liveTxs);
-  const docs = () => collectStatementDocuments(closed.lines || liveTxs, attachments, items);
+  const allDocs = () => collectStatementDocuments(closed.lines || liveTxs, attachments, items);
+  const picker = docPicker(allDocs);
+  const docs = () => picker.selected();
   const fileName = `الكشف-النهائي-نسخة-${closed.revision}-${st.projectName}.pdf`;
   const printBtn = shareKey('print', 'طباعة', 'PDF', 'طباعة النسخة المقفولة');
   printBtn.addEventListener('click', () => guard(printBtn, async () => {
@@ -501,7 +540,7 @@ route(/^\/statement\/([^/]+)\/(\d+)$/, async (m) => {
   waBtn.addEventListener('click', () => guard(waBtn, () => shareStatementPdf(st, fileName, true, docs())));
   const v = h('div', { class: 'preview-screen' },
     collectionWarning(closed, liveTxs),
-    h('div', { class: 'share-keys' }, printBtn, shareBtn, waBtn),
+    h('div', { class: 'share-keys' }, printBtn, shareBtn, waBtn), picker.el,
     statementPaper(st),
     h('a', { class: 'btn', href: '#/statements' }, 'كل الكشوف النهائية'));
   return { title: `كشف مقفول — نسخة ${closed.revision}`, view: v };
@@ -553,11 +592,17 @@ route(/^\/project-form(?:\/(.+))?$/, async (m) => {
     toast('تم الحفظ');
     location.hash = `#/project/${p.id}`;
   }));
+  f.notes.rows = 2;
+  save.classList.add('save-small');
   return {
     title: m[1] ? 'تعديل المشروع' : 'مشروع جديد',
-    view: h('div', {}, field('اسم المشروع', f.name), field('اسم العميل', f.client), field('العنوان', f.address),
-      field('تاريخ البداية', f.start), field('تاريخ النهاية', f.end), field('الميزانية التقديرية (ج.م)', f.budget),
-      field('الحالة', f.status), field('ملاحظات', f.notes), save),
+    // المهم فوق وملاحظات تحت، أزواج منظمة، وحفظ صغير لاصق فوق الكيبورد.
+    view: h('div', { class: 'project-form' }, field('اسم المشروع', f.name), field('اسم العميل', f.client),
+      field('العنوان', f.address),
+      h('div', { class: 'pair' }, field('تاريخ البداية', f.start), field('تاريخ النهاية', f.end)),
+      h('div', { class: 'pair' }, field('الميزانية التقديرية (ج.م)', f.budget), field('الحالة', f.status)),
+      field('ملاحظات', f.notes),
+      h('div', { class: 'actions2 save-actions' }, save)),
   };
 });
 
@@ -972,7 +1017,9 @@ route(/^\/statement-preview\/(.+)$/, async (m) => {
   const txs = allTx.filter((t) => t.projectId === id && !t.archived);
   const closed = statements.filter((x) => x.projectId === id && x.kind === 'final')
     .sort((a, b) => b.revision - a.revision)[0];
-  const statementDocuments = () => collectStatementDocuments(closed ? (closed.lines || txs) : txs, attachments, items);
+  const allStatementDocuments = () => collectStatementDocuments(closed ? (closed.lines || txs) : txs, attachments, items);
+  const picker = docPicker(allStatementDocuments);
+  const statementDocuments = () => picker.selected();
   const pctIn = h('input', { ...NUM_ATTRS, placeholder: '10', value: '', 'aria-label': 'نسبة إشراف المكتب للبروفة' });
   const settleIn = h('input', { ...NUM_ATTRS, placeholder: '0', value: '', 'aria-label': 'خصم تسوية الحساب للبروفة بالجنيه' });
   const pctBp = () => {
@@ -1036,7 +1083,7 @@ route(/^\/statement-preview\/(.+)$/, async (m) => {
         h('div', { class: 'preview-pct-box' }, settleIn, h('span', { class: 'preview-pct-sign preview-settle-sign' }, 'ج.م'))),
       settleMsg,
     ]),
-    h('div', { class: 'share-keys preview-keys' }, downloadBtn, shareBtn, waBtn));
+    h('div', { class: 'share-keys preview-keys' }, downloadBtn, shareBtn, waBtn), picker.el);
   const v = h('div', { class: 'preview-screen' },
     tools,
     closed ? collectionWarning(closed, txs) : null,
@@ -1125,9 +1172,11 @@ route(/^\/final\/(.+)$/, async (m) => {
   };
   // المستندات المرفقة بحركات الكشف تخرج بعد صفحاته في نفس ملف PDF
   // للطباعة والمشاركة وواتساب — كانت لا تُمرَّر أصلًا فلا تظهر.
-  const statementDocuments = () => collectStatementDocuments(
+  const allStatementDocuments = () => collectStatementDocuments(
     (closed && pctBp() == null && settleIn.value.trim() === '') ? (closed.lines || txs) : txs,
     attachments, items);
+  const picker = docPicker(allStatementDocuments);
+  const statementDocuments = () => picker.selected();
   // بروفة الكشف لحظيًا أثناء كتابة نسبة إشراف المكتب، قبل القفل أو الطباعة.
   const previewBox = h('div');
   function drawPreview() {
@@ -1172,7 +1221,7 @@ route(/^\/final\/(.+)$/, async (m) => {
   shareBtn.addEventListener('click', () => guard(shareBtn, () => sharePdf(false)));
   const waBtn = shareKey('whatsapp', 'واتساب', 'PDF', 'مشاركة PDF الكشف النهائي واتساب', 'wa-key');
   waBtn.addEventListener('click', () => guard(waBtn, () => sharePdf(true)));
-  v.append(h('div', { class: 'share-keys' }, printBtn, shareBtn, waBtn), previewBox);
+  v.append(h('div', { class: 'share-keys' }, printBtn, shareBtn, waBtn), picker.el, previewBox);
   drawPreview();
   if (closed) {
     const sm = closed.summary;
@@ -1254,7 +1303,7 @@ route(/^\/item\/(.+)$/, async (m) => {
   const id = m[1];
   const item = await repo.get('items', id);
   if (!item) return { title: 'غير موجود', view: h('div', { class: 'empty' }, 'البند غير موجود.') };
-  const [txs, projects, parties] = await Promise.all([repo.list('transactions'), repo.list('projects'), repo.list('parties')]);
+  const [txs, projects, parties, attachments, items] = await Promise.all([repo.list('transactions'), repo.list('projects'), repo.list('parties'), repo.list('attachments'), repo.list('items')]);
   const pn = Object.fromEntries(projects.map((x) => [x.id, x.name]));
   const partyName = Object.fromEntries(parties.map((x) => [x.id, x.name]));
   const mine = txs.filter((t) => t.itemId === id && !t.archived)
@@ -1305,7 +1354,16 @@ route(/^\/item\/(.+)$/, async (m) => {
     await repo.deleteEmptyItem(id, true);
     toast('تم حذف البوابة'); location.hash = '#/items';
   }));
-  v.append(rename, delItem);
+  const picker = docPicker(() => collectStatementDocuments(mine, attachments, items));
+  const printDocs = shareKey('print', 'طباعة المستندات', 'PDF', 'طباعة مستندات البند المختارة');
+  printDocs.addEventListener('click', () => guard(printDocs, async () => {
+    const docs = picker.selected();
+    if (!docs.length) throw new Error('اختر مستندًا واحدًا على الأقل');
+    const blob = await partyInvoicesPdfBlob('بوابة ' + item.name, docs);
+    const url = URL.createObjectURL(blob);
+    if (!window.open(url, '_blank')) downloadBlob(blob, `مستندات-${item.name}.pdf`);
+  }));
+  v.append(h('div', { class: 'share-keys' }, printDocs), picker.el, rename, delItem);
   return { title: 'بوابة ' + item.name, view: v };
 });
 
@@ -1350,7 +1408,7 @@ route(/^\/party-form(?:\/(.+))?$/, async (m, query) => {
 route(/^\/party\/(.+)$/, async (m) => {
   const p = await repo.get('parties', m[1]);
   if (!p) return { title: 'غير موجود', view: h('div', { class: 'empty' }, 'الطرف غير موجود.') };
-  const [txs, projects] = await Promise.all([repo.list('transactions'), repo.list('projects')]);
+  const [txs, projects, attachments, items] = await Promise.all([repo.list('transactions'), repo.list('projects'), repo.list('attachments'), repo.list('items')]);
   const l = partyLedger(txs, p.id);
   const pn = Object.fromEntries(projects.map((x) => [x.id, x.name]));
   const mine = txs.filter((t) => t.partyId === p.id && !t.archived).sort((a, b) => (b.date || '').localeCompare(a.date || ''));
@@ -1366,7 +1424,17 @@ route(/^\/party\/(.+)$/, async (m) => {
     h('div', {}, h('div', {}, t.description || typeLabel(t.type)), h('div', { class: 'sub' }, [t.date, typeLabel(t.type), pn[t.projectId],
       txDiscount(t) > 0 ? `خصم ${money(txDiscount(t))}` : ''].filter(Boolean).join(' • '))),
     h('div', { class: 'num' }, money(txNet(t)))));
-  v.append(c, h('a', { class: 'btn', href: `#/party-form/${p.id}` }, '✏️ تعديل اسم الطرف وبياناته'));
+  const picker = docPicker(() => collectStatementDocuments(mine, attachments, items));
+  const printDocs = shareKey('print', 'طباعة المستندات', 'PDF', 'طباعة مستندات الطرف المختارة');
+  printDocs.addEventListener('click', () => guard(printDocs, async () => {
+    const docs = picker.selected();
+    if (!docs.length) throw new Error('اختر مستندًا واحدًا على الأقل');
+    const blob = await partyInvoicesPdfBlob(p.name, docs);
+    const url = URL.createObjectURL(blob);
+    if (!window.open(url, '_blank')) downloadBlob(blob, `مستندات-${p.name}.pdf`);
+  }));
+  v.append(c, h('div', { class: 'share-keys' }, printDocs), picker.el,
+    h('a', { class: 'btn', href: `#/party-form/${p.id}` }, '✏️ تعديل اسم الطرف وبياناته'));
   return { title: p.name, view: v };
 });
 

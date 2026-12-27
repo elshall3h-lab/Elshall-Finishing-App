@@ -133,7 +133,7 @@ test('صور فواتير الطرف لا تدخل مستندات كشف الع�
   assert.deepEqual(docs.map((d) => d.id), ['a1']);
   // طباعة صور الطرف من كارت الطرف فقط في الواجهة
   const app = readFileSync(new URL('../src/ui/app.js', import.meta.url), 'utf8');
-  assert.equal((app.match(/partyInvoicesPdfBlob\(/g) || []).length, 1);
+  assert.ok((app.match(/partyInvoicesPdfBlob\(/g) || []).length >= 1); // v41: بوابتا البنود والأطراف أيضًا، والمكتب من كارته فقط
 });
 
 test('النسخة المقفولة تحمل بيانات المشروع ورقمها وتُبنى منها لا من الحي', () => {

@@ -894,10 +894,10 @@ body.cam-open{overflow:hidden}
    وخانات الإدخال لها هامش تمرير أسفلها فلا يغطيها الشريط أبدًا
    في نموذج الحركة ولا بقية النماذج. */
 :root{--kb:0px}
-html{scroll-padding-block-end:calc(124px + var(--kb))}
-input,select,textarea{scroll-margin-block-end:calc(124px + var(--kb));scroll-margin-block-start:96px}
+html{scroll-padding-block-end:124px}
+input,select,textarea{scroll-margin-block-end:124px;scroll-margin-block-start:96px}
 .save-actions{bottom:calc(10px + var(--kb) + var(--sab));transition:bottom .18s ease}
-.view:has(.save-actions){padding-bottom:calc(112px + var(--kb))}
+.view:has(.save-actions){padding-bottom:112px}
 /* مبالغ بروفة الكشف لا تُقص: أعمدة أوسع للمبلغ والسعر، رقم لا ينكسر،
    والبيان وحده يلتف في المساحة الباقية. */
 .statement-tr{grid-template-columns:minmax(0,1fr) 54px 76px 94px;gap:5px;font-size:13.5px}
@@ -912,3 +912,20 @@ input,select,textarea{scroll-margin-block-end:calc(124px + var(--kb));scroll-mar
 /* مبالغ إحصائيات Office الكبيرة تلتف كاملة بلا قص بنقاط */
 .office-stats .stat b{white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere;line-height:1.4}
 .office-stats .office-bal{white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere}
+
+/* بروفة v41: نموذج مشروع مضغوط واختيار مستندات */
+.project-form label{margin-top:8px}
+.project-form .pair{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.project-form textarea{min-height:56px}
+.save-actions .save-small{min-height:44px;font-size:16px;padding-inline:28px;justify-self:center}
+.doc-picker{border:1px solid var(--line);border-radius:14px;padding:10px 12px;margin:10px 0;background:var(--card)}
+.doc-picker-head{display:flex;align-items:center;gap:8px;font-weight:700}
+.doc-count{margin-inline-start:auto;color:var(--mute);font-size:13px}
+.doc-mini{min-height:44px;min-width:52px;border:1px solid var(--line);border-radius:10px;background:transparent;color:inherit;font:inherit;cursor:pointer}
+.doc-row{display:flex;align-items:center;gap:10px;min-height:44px;margin:0;cursor:pointer}
+.doc-row input{width:22px;height:22px;min-height:22px;flex:0 0 auto}
+.doc-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.project-form .save-actions{width:fit-content;margin-inline:auto;background:#171a20}
+.project-form .save-actions .btn{width:auto}
+.doc-picker-head{flex-wrap:nowrap;white-space:nowrap;font-size:15px}
+.doc-mini{white-space:nowrap;min-width:44px;padding-inline:8px}
