@@ -16,7 +16,7 @@ import * as Drive from '../drive.js';
 
 // رقم الإصدار الظاهر في الشارة تحت العنوان. كل نشر جديد يزوّده واحدًا،
 // ويتزامن مع اسم كاش عامل الخدمة في sw.js ونص الشارة في index.html.
-const APP_VERSION = '41';
+const APP_VERSION = '42';
 
 let repo;
 const $ = (id) => document.getElementById(id);
@@ -384,11 +384,26 @@ route(/^\/$/, async () => {
   v.append(h('div', { class: 'logoWrap' }, h('img', { class: 'logo3d', src: 'icons/icon-512.png', alt: 'مكتب الشال للتشطيبات المعمارية' })));
   const [projects, txs] = await Promise.all([repo.list('projects'), repo.list('transactions')]);
   const liveP = projects.filter((p) => !p.archived);
-  const all = projectSummary(txs.filter((t) => liveP.some((p) => p.id === t.projectId)), null);
-  v.append(h('div', { class: 'stats' },
-    h('div', { class: 'stat' }, h('b', {}, String(liveP.length)), h('small', {}, 'مشروع')),
-    h('div', { class: 'stat' }, h('b', {}, money(all.cost)), h('small', {}, 'إجمالي التكلفة')),
-    h('div', { class: 'stat' }, h('b', {}, money(all.netDue)), h('small', {}, 'صافي المستحق'))));
+  // كل مشروع مستقل مبالغه وبنوده ومستنداته (قرار محمد 27 ديسمبر 2026):
+  // لا إجمالي مجمّع بين المشاريع في الرئيسية أبدًا — كارت منفصل لكل
+  // مشروع باسمه وإجمالي تكلفته هو وصافي مستحقه هو، والمشروع بلا حركات
+  // يظهر بأصفاره. الإشراف وخصم التسوية في كشف كل مشروع لا هنا.
+  v.append(h('div', { class: 'home-projects-head' },
+    h('h2', {}, 'المشاريع'),
+    h('span', { class: 'home-projects-count' }, String(liveP.length), ' مشروع')));
+  if (!liveP.length) {
+    v.append(h('div', { class: 'card home-projects-empty' }, 'لا توجد مشروعات بعد.'));
+  }
+  for (const p of liveP) {
+    const s = projectSummary(txs.filter((t) => t.projectId === p.id), null);
+    v.append(h('a', { class: 'card home-project-card', href: `#/project/${p.id}` },
+      h('div', { class: 'home-project-name' }, p.name),
+      h('div', { class: 'home-project-figures' },
+        h('div', { class: 'home-project-figure' },
+          h('small', {}, 'إجمالي التكلفة'), h('b', { class: 'num' }, money(s.cost))),
+        h('div', { class: 'home-project-figure' },
+          h('small', {}, 'صافي المستحق'), h('b', { class: 'num' }, money(s.netDue))))));
+  }
   const tile = (href, icon, label, pri) => h('a', { class: 'tile' + (pri ? ' pri' : ''), href }, h('span', { class: 'tic' }, icon), label);
   v.append(h('div', { class: 'grid' },
     tile('#/projects', '🏗️', 'مشروعاتي'),
@@ -406,55 +421,61 @@ route(/^\/$/, async () => {
 route(/^\/reports$/, async () => {
   const [projects, txs, items] = await Promise.all([repo.list('projects'), repo.list('transactions'), repo.list('items')]);
   const v = h('div');
-  const byItem = new Map();
-  const unitsByItem = new Map();
-  const costTxs = txs.filter((t) => !t.archived && TX_TYPES[t.type]?.kind === 'cost');
-  for (const t of costTxs) {
-    byItem.set(t.itemId || '', (byItem.get(t.itemId || '') || 0) + txNet(t));
-    // كميات كل بند بوحداتها للتقرير الداخلي: أبواب بالقطعة وألوميتال بالمتر.
-    const lines = (t.details || []).length ? t.details
-      : (t.qty != null ? [{ qty: t.qty, unit: t.unit }] : []);
-    for (const d of lines) {
-      const unit = normalizeUnit(d.unit);
-      if (unit !== 'lump' && !(Number(d.qty) > 0)) continue;
-      const key = t.itemId || '';
-      if (!unitsByItem.has(key)) unitsByItem.set(key, new Map());
-      const m = unitsByItem.get(key);
-      m.set(unit, (m.get(unit) || 0) + (unit === 'lump' ? 1 : Number(d.qty)));
-    }
-  }
-  const unitsText = (id) => [...(unitsByItem.get(id) || [])]
-    .map(([unit, qty]) => unit === 'lump' ? (qty > 1 ? `${qty} مقطوعية` : 'مقطوعية') : qtyUnitText(qty, unit))
-    .join('، ');
-  const discountTotal = costTxs.reduce((sum, t) => sum + txDiscount(t), 0);
   const itemName = Object.fromEntries(items.map((i) => [i.id, i.name]));
-  v.append(h('h2', {}, 'التكلفة حسب البند'));
-  const c1 = h('div', { class: 'card' });
-  const rows = [...byItem.entries()].sort((a, b) => b[1] - a[1]);
-  if (!rows.length) c1.append(h('div', { class: 'empty' }, 'لا توجد تكاليف بعد.'));
-  for (const [id, amt] of rows) c1.append(h('div', { class: 'row' },
-    h('span', { class: 'k' }, itemName[id] || 'بدون بند', unitsText(id) && h('span', { class: 'sub' }, ` (${unitsText(id)})`)),
-    h('span', { class: 'num' }, money(amt))));
-  // سطر الخصم يظهر فقط لو فيه خصم أكبر من صفر.
-  if (discountTotal > 0) c1.append(h('div', { class: 'row' },
-    h('span', { class: 'k' }, 'إجمالي خصومات البنود'), h('span', { class: 'num' }, money(discountTotal))));
-  v.append(c1, h('h2', {}, 'حسب المشروع'));
-  const c2 = h('div', { class: 'card' });
-  for (const p of projects.filter((p) => !p.archived)) {
-    const s = projectSummary(txs.filter((t) => t.projectId === p.id), null);
-    c2.append(h('a', { class: 'item', href: `#/project/${p.id}` },
-      h('div', {}, h('div', {}, p.name), h('div', { class: 'sub' }, `المحصَّل ${money(s.collected)}`)),
-      h('div', { class: 'num' }, money(s.cost))));
+  // كل مشروع مستقل: بنوده وخصوماته وتكلفته ومحصّله وصافيه في قسمه هو
+  // فقط، في الشاشة والطباعة، بلا أي إجمالي مجمّع بين المشاريع.
+  const liveP = projects.filter((p) => !p.archived);
+  const perProject = liveP.map((p) => {
+    const mine = txs.filter((t) => t.projectId === p.id);
+    const costTxs = mine.filter((t) => !t.archived && TX_TYPES[t.type]?.kind === 'cost');
+    const byItem = new Map();
+    const unitsByItem = new Map();
+    for (const t of costTxs) {
+      byItem.set(t.itemId || '', (byItem.get(t.itemId || '') || 0) + txNet(t));
+      // كميات كل بند بوحداتها داخل مشروعه فقط: أبواب بالقطعة وألوميتال بالمتر.
+      const lines = (t.details || []).length ? t.details
+        : (t.qty != null ? [{ qty: t.qty, unit: t.unit }] : []);
+      for (const d of lines) {
+        const unit = normalizeUnit(d.unit);
+        if (unit !== 'lump' && !(Number(d.qty) > 0)) continue;
+        const key = t.itemId || '';
+        if (!unitsByItem.has(key)) unitsByItem.set(key, new Map());
+        const m = unitsByItem.get(key);
+        m.set(unit, (m.get(unit) || 0) + (unit === 'lump' ? 1 : Number(d.qty)));
+      }
+    }
+    const unitsText = (id) => [...(unitsByItem.get(id) || [])]
+      .map(([unit, qty]) => unit === 'lump' ? (qty > 1 ? `${qty} مقطوعية` : 'مقطوعية') : qtyUnitText(qty, unit))
+      .join('، ');
+    const s = projectSummary(mine, null);
+    return {
+      project: p, summary: s,
+      rows: [...byItem.entries()].sort((a, b) => b[1] - a[1])
+        .map(([id, amt]) => ({ name: itemName[id] || 'بدون بند', amount: amt, units: unitsText(id) })),
+    };
+  });
+  if (!perProject.length) v.append(h('div', { class: 'empty' }, 'لا توجد مشروعات.'));
+  for (const { project: p, summary: s, rows } of perProject) {
+    v.append(h('h2', {}, p.name));
+    const c = h('div', { class: 'card' });
+    if (!rows.length) c.append(h('div', { class: 'empty' }, 'لا توجد تكاليف بعد.'));
+    for (const r of rows) c.append(h('div', { class: 'row' },
+      h('span', { class: 'k' }, r.name, r.units && h('span', { class: 'sub' }, ` (${r.units})`)),
+      h('span', { class: 'num' }, money(r.amount))));
+    // سطر خصم هذا المشروع وحده، ويظهر فقط لو فيه خصم أكبر من صفر.
+    if (s.discountTotal > 0) c.append(h('div', { class: 'row' },
+      h('span', { class: 'k' }, 'إجمالي خصومات بنود المشروع'), h('span', { class: 'num' }, money(s.discountTotal))));
+    c.append(
+      h('div', { class: 'row' }, h('span', { class: 'k' }, 'إجمالي تكلفة المشروع'), h('span', { class: 'num big' }, money(s.cost))),
+      h('div', { class: 'row' }, h('span', { class: 'k' }, 'المحصَّل'), h('span', { class: 'num' }, money(s.collected))),
+      h('div', { class: 'row' }, h('span', { class: 'k' }, 'صافي المستحق'), h('span', { class: 'num big' }, money(s.netDue))));
+    v.append(c);
   }
-  if (!c2.children.length) c2.append(h('div', { class: 'empty' }, 'لا توجد مشروعات.'));
-  v.append(c2);
-  // طباعة/مشاركة التقرير الداخلي: اختيار مستقل تمامًا عن كشف العميل.
+  // طباعة/مشاركة التقرير الداخلي: قسم منفصل لكل مشروع، بلا إجمالي عام.
   const internalReport = () => buildInternalReport({
-    byItem: rows.map(([id, amt]) => ({ name: itemName[id] || 'بدون بند', amount: amt, units: unitsText(id) })),
-    discountTotal,
-    byProject: projects.filter((p) => !p.archived).map((p) => ({
-      name: p.name,
-      amount: projectSummary(txs.filter((t) => t.projectId === p.id), null).cost,
+    projects: perProject.map(({ project: p, summary: s, rows }) => ({
+      name: p.name, byItem: rows, discountTotal: s.discountTotal,
+      cost: s.cost, collected: s.collected, netDue: s.netDue,
     })),
   });
   const shareReport = async () => {
@@ -1256,15 +1277,21 @@ route(/^\/final\/(.+)$/, async (m) => {
 });
 
 // ---------- بوابات البنود ----------
-// كل بند له بوابة خاصة: كل حركاته وتفاصيله وإجماليه، وكل حركة قابلة للتعديل والأرشفة من بوابتها.
+// كل بند له بوابة خاصة: حركاته مصنفة بمشروعها ومبلغه داخل كل مشروع منفصلًا بلا إجمالي مجمّع، وكل حركة قابلة للتعديل والأرشفة من بوابتها.
 route(/^\/items$/, async () => {
-  const [items, txs] = await Promise.all([repo.list('items'), repo.list('transactions')]);
+  const [items, txs, projects] = await Promise.all([repo.list('items'), repo.list('transactions'), repo.list('projects')]);
+  const pn = Object.fromEntries(projects.map((x) => [x.id, x.name]));
   const v = h('div');
   const live = items.filter((i) => !i.archived).sort((a, b) => a.order - b.order);
   const grid = h('div', { class: 'grid' });
   for (const i of live) {
     const mine = txs.filter((t) => t.itemId === i.id && !t.archived && TX_TYPES[t.type]?.kind === 'cost');
-    const total = mine.reduce((sum, t) => sum + txNet(t), 0);
+    // لا إجمالي بند مجمّع بين المشاريع: البوابة تقول حركاتها ومشاريعها فقط،
+    // ومبلغ كل مشروع داخل بوابته منفصلًا عن غيره.
+    const projIds = [...new Set(mine.map((t) => t.projectId))];
+    const tileSub = !mine.length ? 'لا حركات بعد'
+      : projIds.length === 1 ? (pn[projIds[0]] || 'مشروع واحد')
+      : `${projIds.length} مشاريع منفصلة`;
     const ICONS = [['ألوميتال','🪟'],['رخام','🪨'],['سيراميك','⬜'],['بورسلين','⬜'],['دهان','🎨'],['كهرب','💡'],['سباك','🚿'],['نجار','🚪'],['أبواب','🚪'],['جبس','🏛️'],['أسقف','🏛️'],['عزل','🛡️'],['حداد','🔩'],['تكييف','❄️'],['زجاج','🪞'],['أرضي','🟫'],['بناء','🧱'],['محارة','🧱'],['تكسير','⛏️'],['نظافة','🧹'],['تسليم','🔑']];
     const icon = (ICONS.find(([k]) => i.name.includes(k)) || [null, '🧱'])[1];
     const del = h('button', { class: 'gate-del', type: 'button' }, '🗑 حذف البوابة');
@@ -1282,7 +1309,7 @@ route(/^\/items$/, async () => {
       h('a', { class: 'tile gate' + (mine.length ? ' live' : ''), href: `#/item/${i.id}` },
         mine.length ? h('span', { class: 'badge' }, String(mine.length)) : null,
         h('span', { class: 'tic' }, icon), h('span', { class: 'gname' }, i.name),
-        h('small', {}, mine.length ? money(total) : 'لا حركات بعد')),
+        h('small', {}, tileSub)),
       del));
   }
   const search = h('input', { type: 'search', placeholder: 'ابحث عن بند… ألوميتال، دهانات…', class: 'search' });
@@ -1308,12 +1335,21 @@ route(/^\/item\/(.+)$/, async (m) => {
   const partyName = Object.fromEntries(parties.map((x) => [x.id, x.name]));
   const mine = txs.filter((t) => t.itemId === id && !t.archived)
     .sort((a, b) => (b.date || '').localeCompare(a.date || '') || (b.createdAt || '').localeCompare(a.createdAt || ''));
-  const total = mine.filter((t) => TX_TYPES[t.type]?.kind === 'cost').reduce((sum, t) => sum + txNet(t), 0);
   const v = h('div');
-  v.append(h('div', { class: 'stats' },
+  // مبلغ البند داخل كل مشروع منفصلًا، بلا إجمالي يجمع المشاريع.
+  const byProject = new Map();
+  for (const t of mine.filter((t) => TX_TYPES[t.type]?.kind === 'cost')) {
+    byProject.set(t.projectId, (byProject.get(t.projectId) || 0) + txNet(t));
+  }
+  v.append(h('div', { class: 'stats stats2' },
     h('div', { class: 'stat' }, h('b', {}, String(mine.length)), h('small', {}, 'حركة')),
-    h('div', { class: 'stat' }, h('b', {}, money(total)), h('small', {}, 'إجمالي البند')),
-    h('div', { class: 'stat' }, h('b', {}, String(new Set(mine.map((t) => t.projectId)).size)), h('small', {}, 'مشروع'))));
+    h('div', { class: 'stat' }, h('b', {}, String(byProject.size)), h('small', {}, 'مشروع'))));
+  if (byProject.size) {
+    const pc = h('div', { class: 'card' });
+    for (const [pid, amt] of byProject) pc.append(h('a', { class: 'item', href: `#/project/${pid}` },
+      h('div', {}, pn[pid] || 'مشروع'), h('div', { class: 'num' }, money(amt))));
+    v.append(pc);
+  }
   v.append(h('a', { class: 'btn pri', href: `#/tx/new?item=${id}` }, `+ حركة جديدة في ${item.name}`));
   v.append(h('h2', {}, 'كل حركات البند'));
   const list = h('div', { class: 'card' });
@@ -1354,7 +1390,8 @@ route(/^\/item\/(.+)$/, async (m) => {
     await repo.deleteEmptyItem(id, true);
     toast('تم حذف البوابة'); location.hash = '#/items';
   }));
-  const picker = docPicker(() => collectStatementDocuments(mine, attachments, items));
+  const picker = docPicker(() => collectStatementDocuments(mine, attachments, items)
+    .map((d) => ({ ...d, caption: [pn[d.projectId], d.caption].filter(Boolean).join(' — ') })));
   const printDocs = shareKey('print', 'طباعة المستندات', 'PDF', 'طباعة مستندات البند المختارة');
   printDocs.addEventListener('click', () => guard(printDocs, async () => {
     const docs = picker.selected();
@@ -1424,7 +1461,8 @@ route(/^\/party\/(.+)$/, async (m) => {
     h('div', {}, h('div', {}, t.description || typeLabel(t.type)), h('div', { class: 'sub' }, [t.date, typeLabel(t.type), pn[t.projectId],
       txDiscount(t) > 0 ? `خصم ${money(txDiscount(t))}` : ''].filter(Boolean).join(' • '))),
     h('div', { class: 'num' }, money(txNet(t)))));
-  const picker = docPicker(() => collectStatementDocuments(mine, attachments, items));
+  const picker = docPicker(() => collectStatementDocuments(mine, attachments, items)
+    .map((d) => ({ ...d, caption: [pn[d.projectId], d.caption].filter(Boolean).join(' — ') })));
   const printDocs = shareKey('print', 'طباعة المستندات', 'PDF', 'طباعة مستندات الطرف المختارة');
   printDocs.addEventListener('click', () => guard(printDocs, async () => {
     const docs = picker.selected();

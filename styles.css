@@ -929,3 +929,18 @@ input,select,textarea{scroll-margin-block-end:124px;scroll-margin-block-start:96
 .project-form .save-actions .btn{width:auto}
 .doc-picker-head{flex-wrap:nowrap;white-space:nowrap;font-size:15px}
 .doc-mini{white-space:nowrap;min-width:44px;padding-inline:8px}
+
+/* بروفة فصل المشاريع: كارت مضغوط لكل مشروع في الرئيسية، بلا إجمالي مجمّع */
+.home-projects-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:2px 0 8px}
+.home-projects-head h2{margin:0}
+.home-projects-count{color:var(--gold1);font-weight:800;font-variant-numeric:tabular-nums;white-space:nowrap}
+.home-project-card{display:block;text-decoration:none;color:var(--ink);padding:10px 14px;margin-bottom:8px;min-height:44px}
+.home-project-card:active{transform:scale(.98)}
+.home-project-name{font-weight:800;font-size:16px;line-height:1.45;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.home-project-figures{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:2px}
+.home-project-figure{min-width:0}
+.home-project-figure small{display:block;color:var(--mute);font-size:13px;line-height:1.4}
+.home-project-figure b{display:block;color:var(--gold1);font-size:17px;line-height:1.45;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.home-projects-empty{color:var(--mute);text-align:center;padding:14px;margin-bottom:12px}
+
+.stats2{grid-template-columns:1fr 1fr}

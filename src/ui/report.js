@@ -1,24 +1,26 @@
-// تقرير داخلي منفصل تمامًا عن كشف العميل: اختصار كل بند وتكلفته وحسب المشروع.
+// تقرير داخلي منفصل تمامًا عن كشف العميل: قسم مستقل لكل مشروع ببنوده وتكلفته.
 // داخلي فقط — لا يُرسل للعميل، ولا نسبة ولا أرباح ولا أسعار مورد فيه.
 import { formatEGP } from '../core/money.js';
 import { todayLocal } from '../core/date.js';
 
-export function buildInternalReport({ byItem = [], byProject = [], discountTotal = 0, date } = {}) {
-  const total = byItem.reduce((s, r) => s + r.amount, 0);
+export function buildInternalReport({ projects = [], date } = {}) {
+  // كل مشروع مستقل في قسمه: بنوده وخصمه وتكلفته ومحصّله وصافيه هو فقط.
+  // لا إجمالي عام يجمع المشاريع أبدًا (total = null فيختفي سطر الإجمالي).
   return {
     title: 'تقرير داخلي — البنود والتكاليف',
     internal: true,
     date: date || todayLocal(),
-    total,
-    // سطر الخصم يظهر في التقرير الداخلي فقط لو فيه خصم أكبر من صفر.
-    ...(discountTotal > 0 ? { discountTotal } : {}),
-    sections: [
-      { heading: 'التكلفة حسب البند', rows: byItem.map((r) => [r.units ? `${r.name} (${r.units})` : r.name, r.amount]) },
-      ...(discountTotal > 0
-        ? [{ heading: 'خصومات البنود (داخلي)', rows: [['إجمالي الخصم', discountTotal]] }]
-        : []),
-      { heading: 'حسب المشروع', rows: byProject.map((r) => [r.name, r.amount]) },
-    ],
+    total: null,
+    sections: projects.map((pr) => ({
+      heading: pr.name,
+      rows: [
+        ...(pr.byItem || []).map((r) => [r.units ? `${r.name} (${r.units})` : r.name, r.amount]),
+        ...(pr.discountTotal > 0 ? [['إجمالي خصومات بنود المشروع', pr.discountTotal]] : []),
+        ['إجمالي تكلفة المشروع', pr.cost || 0],
+        ['المحصَّل', pr.collected || 0],
+        ['صافي المستحق', pr.netDue || 0],
+      ],
+    })),
   };
 }
 
@@ -62,8 +64,10 @@ export function reportText(rep) {
       lines.push(`${k}: ${formatEGP(v)}${label ? ' (' + label + ')' : ''}`);
     }
   }
-  const totalLabel = rep.totalLabel ? ` (${rep.totalLabel})` : '';
-  lines.push('', `الإجمالي: ${formatEGP(rep.total)}${totalLabel}`);
+  if (rep.total != null) {
+    const totalLabel = rep.totalLabel ? ` (${rep.totalLabel})` : '';
+    lines.push('', `الإجمالي: ${formatEGP(rep.total)}${totalLabel}`);
+  }
   return lines.join('\n');
 }
 
@@ -112,8 +116,10 @@ export async function reportPageCanvases(rep) {
       items.push({ kLines, v: vText, tone, height: Math.max(92, kLines.length * 54 + 38) });
     }
   }
-  const totalText = formatEGP(rep.total) + (rep.totalLabel ? ` (${rep.totalLabel})` : '');
-  items.push({ kLines: ['الإجمالي'], v: totalText, tone: rep.totalTone, bold: true, height: 92 });
+  if (rep.total != null) {
+    const totalText = formatEGP(rep.total) + (rep.totalLabel ? ` (${rep.totalLabel})` : '');
+    items.push({ kLines: ['الإجمالي'], v: totalText, tone: rep.totalTone, bold: true, height: 92 });
+  }
 
   const top = 290, bottom = H - 150;
   const pages = [[]];

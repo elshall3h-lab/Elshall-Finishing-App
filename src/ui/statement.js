@@ -218,7 +218,7 @@ export function collectStatementDocuments(transactions = [], attachments = [], i
         : mime.startsWith('image/') || /\.(jpe?g|png|webp|gif|heic|heif)$/i.test(att.name || '') ? 'image' : 'other';
       const itemName = clean(tx.itemName) || clean(itemById.get(tx.itemId)?.name);
       const caption = [itemName, clean(tx.description), tx.date].filter(Boolean).join(' — ');
-      docs.push({ id, name: att.name || 'مستند مرفق', mime, blob: att.blob || null, kind, caption });
+      docs.push({ id, name: att.name || 'مستند مرفق', mime, blob: att.blob || null, kind, caption, projectId: tx.projectId || att.projectId || '' });
     }
   }
   return docs;
