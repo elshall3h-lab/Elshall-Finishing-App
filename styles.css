@@ -944,3 +944,24 @@ input,select,textarea{scroll-margin-block-end:124px;scroll-margin-block-start:96
 .home-projects-empty{color:var(--mute);text-align:center;padding:14px;margin-bottom:12px}
 
 .stats2{grid-template-columns:1fr 1fr}
+
+
+/* حذف وأرشفة التشطيبات: مفاتيح صغيرة واضحة وتراجع فوري */
+.compact-actions{margin-top:10px}.compact-actions .btn{min-height:44px}
+.danger-actions{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:14px}
+.danger-actions .btn{height:44px;min-height:44px;margin-top:0;padding-block:6px}
+.danger-note{grid-column:1/-1;color:#ffe1b3;background:#2b2113;border:1px solid #8a6a24;border-radius:12px;padding:10px 12px;line-height:1.6}
+.archived-row{display:flex;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid var(--line)}
+.archived-row:last-child{border-bottom:0}.archived-main{flex:1;min-width:0;color:inherit;text-decoration:none;line-height:1.55}
+.archived-row .mini{flex:0 0 auto;min-width:76px}
+.archived-banner{display:flex;align-items:center;gap:10px}.archived-banner span{flex:1}.archived-banner .mini{flex:0 0 auto;min-width:76px}
+.undo-bar{position:fixed;z-index:30;inset-inline:16px;bottom:calc(16px + var(--sab));max-width:520px;margin-inline:auto;display:flex;align-items:center;gap:12px;padding:10px 12px;border:1px solid var(--gold3);border-radius:16px;background:#171a20;color:var(--ink);box-shadow:var(--shadow)}
+.undo-bar span{flex:1;line-height:1.5}.undo-btn{min-width:76px;min-height:44px;border:0;border-radius:12px;background:linear-gradient(160deg,var(--gold1),var(--gold2));color:#221a08;font:inherit;font-weight:800;cursor:pointer}
+@media(max-width:360px){.danger-actions{grid-template-columns:1fr 1fr;gap:6px}.danger-actions .btn{font-size:14px;padding-inline:4px}}
+@media print{.undo-bar,.danger-actions{display:none!important}}
+
+.doc-name{overflow:visible;text-overflow:clip;white-space:normal;overflow-wrap:anywhere;line-height:1.5}
+.doc-mini{min-width:64px}
+.project-form{padding-bottom:104px}
+.doc-picker-head{flex-wrap:wrap;white-space:normal}
+.doc-count{margin-inline-start:0}

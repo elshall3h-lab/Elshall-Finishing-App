@@ -16,7 +16,7 @@ import * as Drive from '../drive.js';
 
 // رقم الإصدار الظاهر في الشارة تحت العنوان. كل نشر جديد يزوّده واحدًا،
 // ويتزامن مع اسم كاش عامل الخدمة في sw.js ونص الشارة في index.html.
-const APP_VERSION = '42';
+const APP_VERSION = '43';
 
 let repo;
 const $ = (id) => document.getElementById(id);
@@ -36,6 +36,35 @@ function h(tag, attrs = {}, ...kids) {
   return el;
 }
 const toast = (msg) => { feedback('ok'); const t = $('toast'); t.textContent = msg; t.classList.add('on'); setTimeout(() => t.classList.remove('on'), 2200); };
+// تراجع فوري بعد حذف/أرشفة: شريط صغير ثابت لا يسرق التركيز، وزر واضح
+// 44px، ويختفي وحده. الاسترجاع الدائم موجود أيضًا في قائمة المؤرشفة.
+let undoTimer;
+function showUndo(msg, onUndo) {
+  document.getElementById('undo-bar')?.remove();
+  clearTimeout(undoTimer);
+  const btn = h('button', { class: 'undo-btn', type: 'button' }, 'تراجع');
+  const bar = h('div', { id: 'undo-bar', class: 'undo-bar', role: 'status' },
+    h('span', {}, msg), btn);
+  btn.addEventListener('click', () => guard(btn, async () => {
+    await onUndo();
+    bar.remove();
+    toast('تم التراجع');
+    render();
+  }));
+  document.body.append(bar);
+  undoTimer = setTimeout(() => bar.remove(), 9000);
+}
+async function archiveTransactionWithUndo(tx, after) {
+  const revisions = await repo.transactionLockedRevisions(tx.id);
+  const lockedWarning = revisions.length
+    ? `\n\nتنبيه: الحركة دخلت كشفًا مقفولًا (نسخة ${revisions.join('، ')}). الكشف المقفول ثابت ولن يتغير، لكن الحساب الحي سيتغير وأي قفل جديد سيصدر برقم نسخة أعلى.`
+    : '';
+  if (!confirm(`حذف هذه الحركة؟ ستخرج من الحسابات بأرشفة آمنة ويمكن التراجع واسترجاعها من المؤرشفة.${lockedWarning}`)) return false;
+  await repo.archive('transactions', tx.id);
+  if (after) after();
+  showUndo('تم حذف الحركة من الحسابات', () => repo.unarchive('transactions', tx.id));
+  return true;
+}
 const money = (p) => formatEGP(p);
 const today = todayLocal; // تاريخ محلي لا UTC: فجرًا لا يرجع لأمس
 const typeLabel = (t) => TX_TYPES[t]?.label ?? t;
@@ -587,8 +616,52 @@ route(/^\/projects$/, async () => {
     for (const el of c.children) el.style.display = !q || el.textContent.includes(q) ? '' : 'none';
   });
   if (live.length) v.prepend(search);
-  v.append(h('a', { class: 'btn pri', href: '#/project-form' }, '+ مشروع جديد'));
+  const archivedCount = projects.filter((x) => x.archived).length
+    + txs.filter((t) => t.archived).length;
+  v.append(h('div', { class: 'actions2 compact-actions' },
+    h('a', { class: 'btn pri', href: '#/project-form' }, '+ مشروع جديد'),
+    h('a', { class: 'btn', href: '#/archived' }, `المؤرشفة (${archivedCount})`)));
   return { title: 'مشروعاتي', view: v };
+});
+
+route(/^\/archived$/, async () => {
+  const [projects, txs, items] = await Promise.all([
+    repo.list('projects'), repo.list('transactions'), repo.list('items')]);
+  const projectName = Object.fromEntries(projects.map((x) => [x.id, x.name]));
+  const itemName = Object.fromEntries(items.map((x) => [x.id, x.name]));
+  const v = h('div');
+  const archivedProjects = projects.filter((x) => x.archived);
+  v.append(h('h2', {}, 'مشاريع مؤرشفة'));
+  const pc = h('div', { class: 'card' });
+  if (!archivedProjects.length) pc.append(h('div', { class: 'empty' }, 'لا توجد مشاريع مؤرشفة.'));
+  for (const pr of archivedProjects) {
+    const restore = h('button', { class: 'mini', type: 'button' }, 'استرجاع');
+    restore.addEventListener('click', () => guard(restore, async () => {
+      await repo.restoreProject(pr.id); toast('تم استرجاع المشروع'); render();
+    }));
+    pc.append(h('div', { class: 'archived-row' },
+      h('a', { class: 'archived-main', href: `#/project/${pr.id}` },
+        h('div', {}, pr.name), h('div', { class: 'sub' }, pr.client || 'مشروع مؤرشف')),
+      restore));
+  }
+  v.append(pc, h('h2', {}, 'حركات محذوفة من الحسابات'));
+  const archivedTxs = txs.filter((t) => t.archived)
+    .sort((a, b) => (b.archivedAt || b.updatedAt || '').localeCompare(a.archivedAt || a.updatedAt || ''));
+  const tc = h('div', { class: 'card' });
+  if (!archivedTxs.length) tc.append(h('div', { class: 'empty' }, 'لا توجد حركات مؤرشفة.'));
+  for (const t of archivedTxs) {
+    const restore = h('button', { class: 'mini', type: 'button' }, 'استرجاع');
+    restore.addEventListener('click', () => guard(restore, async () => {
+      await repo.unarchive('transactions', t.id); toast('تم استرجاع الحركة'); render();
+    }));
+    tc.append(h('div', { class: 'archived-row' },
+      h('div', { class: 'archived-main' },
+        h('div', {}, t.description || itemName[t.itemId] || typeLabel(t.type)),
+        h('div', { class: 'sub' }, [projectName[t.projectId], t.date, money(txNet(t))].filter(Boolean).join(' • '))),
+      restore));
+  }
+  v.append(tc);
+  return { title: 'المؤرشفة', view: v };
 });
 
 route(/^\/project-form(?:\/(.+))?$/, async (m) => {
@@ -598,7 +671,7 @@ route(/^\/project-form(?:\/(.+))?$/, async (m) => {
     address: h('input', { value: p.address || '' }),
     start: h('input', { type: 'date', lang: 'en', dir: 'ltr', value: p.startDate || '' }), end: h('input', { type: 'date', lang: 'en', dir: 'ltr', value: p.endDate || '' }),
     budget: h('input', { ...NUM_ATTRS, value: p.budget != null ? String(p.budget / 100) : '' }),
-    status: select(PROJECT_STATUS.map((s) => [s, STATUS_AR[s]]), p.status),
+    status: select(PROJECT_STATUS.filter((s) => s !== 'archived').map((s) => [s, STATUS_AR[s]]), p.status === 'archived' ? (p.statusBeforeArchive || 'active') : p.status),
     notes: h('textarea', {}, p.notes || ''),
   };
   const save = h('button', { class: 'btn pri' }, 'حفظ');
@@ -607,7 +680,9 @@ route(/^\/project-form(?:\/(.+))?$/, async (m) => {
     await repo.put('projects', {
       ...p, name: f.name.value.trim(), client: f.client.value.trim(), address: f.address.value.trim(),
       startDate: f.start.value, endDate: f.end.value, budget: f.budget.value ? toPiasters(f.budget.value) : undefined,
-      status: f.status.value, notes: f.notes.value.trim(),
+      status: p.archived ? 'archived' : f.status.value,
+      statusBeforeArchive: p.archived ? f.status.value : p.statusBeforeArchive,
+      notes: f.notes.value.trim(),
     });
     ls.set('lastProject', p.id);
     toast('تم الحفظ');
@@ -615,6 +690,46 @@ route(/^\/project-form(?:\/(.+))?$/, async (m) => {
   }));
   f.notes.rows = 2;
   save.classList.add('save-small');
+  const dangerActions = h('div', { class: 'danger-actions' });
+  if (m[1]) {
+    const state = await repo.projectDeleteState(p.id);
+    if (p.archived) {
+      const restore = h('button', { class: 'btn', type: 'button' }, 'استرجاع المشروع');
+      restore.addEventListener('click', () => guard(restore, async () => {
+        await repo.restoreProject(p.id); toast('تم استرجاع المشروع'); location.hash = `#/project/${p.id}`;
+      }));
+      dangerActions.append(restore);
+    } else {
+      const archive = h('button', { class: 'btn', type: 'button' }, 'أرشفة المشروع');
+      archive.addEventListener('click', () => guard(archive, async () => {
+        const warn = state.locked ? ' المشروع له كشف مقفول، فالأرشفة هي الخيار الآمن وبياناته محفوظة.' : '';
+        if (!confirm(`أرشفة مشروع «${p.name}»؟ سيختفي من القوائم وتبقى بياناته قابلة للاسترجاع.${warn}`)) return;
+        await repo.archiveProject(p.id, true);
+        location.hash = '#/projects';
+        showUndo('تمت أرشفة المشروع', () => repo.restoreProject(p.id));
+      }));
+      dangerActions.append(archive);
+    }
+    if (state.canDelete) {
+      const del = h('button', { class: 'btn bad', type: 'button' },
+        state.empty ? 'حذف فارغ' : 'حذف غير مكتمل');
+      del.addEventListener('click', () => guard(del, async () => {
+        const counts = `${state.linked.transactions.length} حركة و${state.linked.attachments.length} مرفق`;
+        if (!confirm(`حذف مشروع «${p.name}» نهائيًا؟ فيه ${counts}. ستنزل نسخة أمان أولًا ويمكن التراجع فورًا.`)) return;
+        if (!confirm('تأكيد أخير: حذف المشروع وبياناته غير المكتملة نهائيًا؟')) return;
+        const bundle = await repo.deleteProject(p.id, true, {
+          onSafety: async () => downloadJson(await snapshotForBackup(), `نسخة-أمان-قبل-حذف-مشروع-${today()}.json`),
+        });
+        location.hash = '#/projects';
+        showUndo('تم حذف المشروع', () => repo.restoreDeletedProject(bundle));
+      }));
+      dangerActions.append(del);
+    } else {
+      dangerActions.append(h('div', { class: 'danger-note', role: 'note' },
+        state.locked ? 'الحذف ممنوع: المشروع له كشف مقفول — الأرشفة فقط.'
+          : 'الحذف ممنوع: المشروع مكتمل — الأرشفة فقط.'));
+    }
+  }
   return {
     title: m[1] ? 'تعديل المشروع' : 'مشروع جديد',
     // المهم فوق وملاحظات تحت، أزواج منظمة، وحفظ صغير لاصق فوق الكيبورد.
@@ -622,7 +737,7 @@ route(/^\/project-form(?:\/(.+))?$/, async (m) => {
       field('العنوان', f.address),
       h('div', { class: 'pair' }, field('تاريخ البداية', f.start), field('تاريخ النهاية', f.end)),
       h('div', { class: 'pair' }, field('الميزانية التقديرية (ج.م)', f.budget), field('الحالة', f.status)),
-      field('ملاحظات', f.notes),
+      field('ملاحظات', f.notes), dangerActions,
       h('div', { class: 'actions2 save-actions' }, save)),
   };
 });
@@ -639,7 +754,13 @@ route(/^\/project\/(.+)$/, async (m) => {
   const itemName = Object.fromEntries(items.map((i) => [i.id, i.name]));
   const partyName = Object.fromEntries(parties.map((x) => [x.id, x.name]));
   const v = h('div');
-
+  if (p.archived) {
+    const restore = h('button', { class: 'mini', type: 'button' }, 'استرجاع');
+    restore.addEventListener('click', () => guard(restore, async () => {
+      await repo.restoreProject(id); toast('تم استرجاع المشروع'); render();
+    }));
+    v.append(h('div', { class: 'banner archived-banner' }, h('span', {}, 'مشروع مؤرشف — بياناته محفوظة.'), restore));
+  }
   v.append(h('div', { class: 'card' },
     h('div', { class: 'sub' }, [p.client, p.address].filter(Boolean).join(' • ')),
     h('div', { class: 'row' }, h('span', { class: 'k' }, 'إجمالي التكلفة (الصافي)'), h('span', { class: 'num big' }, money(s.cost))),
@@ -666,7 +787,10 @@ route(/^\/project\/(.+)$/, async (m) => {
   }
   v.append(list);
 
-  v.append(h('a', { class: 'btn', href: `#/project-form/${id}` }, 'تعديل بيانات المشروع'));
+  const archivedTxCount = allTx.filter((t) => t.projectId === id && t.archived).length;
+  v.append(h('div', { class: 'actions2 compact-actions' },
+    h('a', { class: 'btn', href: `#/project-form/${id}` }, 'تعديل / حذف المشروع'),
+    h('a', { class: 'btn', href: '#/archived' }, `المؤرشفة (${archivedTxCount})`)));
   return { title: p.name, view: v };
 });
 
@@ -960,11 +1084,9 @@ route(/^\/tx\/(.+)$/, async (m, q) => {
         }));
         body.append(h('h2', {}, 'ترحيل الحركة إلى بند آخر'), rs, rb);
       }
-      const ab = h('button', { class: 'btn bad' }, 'أرشفة الحركة');
+      const ab = h('button', { class: 'btn bad', type: 'button' }, '🗑 حذف الحركة');
       ab.addEventListener('click', () => guard(ab, async () => {
-        if (!confirm('أرشفة هذه الحركة؟ لن تُحذف نهائياً، لكنها تخرج من الحسابات.')) return;
-        await repo.archive('transactions', existing.id);
-        toast('تمت الأرشفة'); location.hash = `#/project/${existing.projectId}`;
+        await archiveTransactionWithUndo(existing, () => { location.hash = `#/project/${existing.projectId}`; });
       }));
       body.append(ab);
     }
@@ -1357,10 +1479,9 @@ route(/^\/item\/(.+)$/, async (m) => {
   for (const t of mine) {
     const details = (t.details || []).map((d) =>
       [d.desc, qtyUnitText(d.qty, d.unit) !== '—' ? qtyUnitText(d.qty, d.unit) : '', d.unitPrice != null ? `× ${money(d.unitPrice)}` : '', `= ${money(d.amount)}`].filter(Boolean).join(' '));
-    const archiveBtn = h('button', { class: 'mini bad', type: 'button' }, 'أرشفة');
+    const archiveBtn = h('button', { class: 'mini bad', type: 'button' }, 'حذف');
     archiveBtn.addEventListener('click', (e) => { e.preventDefault(); guard(archiveBtn, async () => {
-      if (!confirm('أرشفة هذه الحركة؟ تخرج من الحسابات ولا تُحذف نهائيًا.')) return;
-      await repo.archive('transactions', t.id); toast('تمت الأرشفة'); render();
+      await archiveTransactionWithUndo(t, () => render());
     }); });
     list.append(h('div', { class: 'gate-row' },
       h('a', { class: 'item grow', href: `#/tx/${t.id}` },
@@ -1406,7 +1527,9 @@ route(/^\/item\/(.+)$/, async (m) => {
 
 // ---------- الموردون والمقاولون ----------
 route(/^\/parties$/, async () => {
-  const [parties, txs] = await Promise.all([repo.list('parties'), repo.list('transactions')]);
+  const [parties, txs, projects] = await Promise.all([
+    repo.list('parties'), repo.list('transactions'), repo.list('projects')]);
+  const liveProjects = projects.filter((x) => !x.archived);
   const v = h('div');
   const live = parties.filter((p) => !p.archived);
   const c = h('div', { class: 'card' });
@@ -1415,10 +1538,15 @@ route(/^\/parties$/, async () => {
     const rows = live.filter((p) => !kind || (p.kind || 'other') === kind);
     if (!rows.length) c.append(h('div', { class: 'empty' }, 'لا يوجد أطراف في هذا النوع بعد.'));
     for (const p of rows) {
-      const l = partyLedger(txs, p.id);
+      // لا رصيد طرف مجمّع بين المشاريع: كل مشروع مستقل، والجاري المشترك
+      // الوحيد Elshall Office اليدوي. هنا عدد المشاريع فقط بلا مبلغ جامع.
+      const projectIds = [...new Set(txs.filter((t) => t.partyId === p.id && !t.archived)
+        .map((t) => t.projectId))].filter((id) => liveProjects.some((x) => x.id === id));
       c.append(h('a', { class: 'item', href: `#/party/${p.id}` },
-        h('div', {}, h('div', {}, p.name), h('div', { class: 'sub' }, [KIND_AR[p.kind] || 'أخرى', p.phone].filter(Boolean).join(' • '))),
-        h('div', { class: 'num' }, money(l.balance))));
+        h('div', {}, h('div', {}, p.name),
+          h('div', { class: 'sub' }, [KIND_AR[p.kind] || 'أخرى', p.phone,
+            projectIds.length ? `${projectIds.length} مشروع منفصل` : 'لا حركات'].filter(Boolean).join(' • '))),
+        h('div', { class: 'num' }, '›')));
     }
   };
   const filter = select([['', 'كل الأطراف'], ...PARTY_KINDS.map((k) => [k, KIND_PLURAL[k]])], '');
@@ -1445,34 +1573,44 @@ route(/^\/party-form(?:\/(.+))?$/, async (m, query) => {
 route(/^\/party\/(.+)$/, async (m) => {
   const p = await repo.get('parties', m[1]);
   if (!p) return { title: 'غير موجود', view: h('div', { class: 'empty' }, 'الطرف غير موجود.') };
-  const [txs, projects, attachments, items] = await Promise.all([repo.list('transactions'), repo.list('projects'), repo.list('attachments'), repo.list('items')]);
-  const l = partyLedger(txs, p.id);
-  const pn = Object.fromEntries(projects.map((x) => [x.id, x.name]));
-  const mine = txs.filter((t) => t.partyId === p.id && !t.archived).sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+  const [txs, projects, attachments, items] = await Promise.all([
+    repo.list('transactions'), repo.list('projects'), repo.list('attachments'), repo.list('items')]);
+  const mine = txs.filter((t) => t.partyId === p.id && !t.archived)
+    .sort((a, b) => (b.date || '').localeCompare(a.date || ''));
   const v = h('div', {}, h('div', { class: 'card' },
     h('div', { class: 'sub' }, [KIND_AR[p.kind] || 'أخرى', p.phone].filter(Boolean).join(' • ')),
-    h('div', { class: 'row' }, h('span', { class: 'k' }, 'إجمالي المستحقات'), h('span', { class: 'num' }, money(l.due))),
-    h('div', { class: 'row' }, h('span', { class: 'k' }, 'إجمالي المدفوعات'), h('span', { class: 'num' }, money(l.paid))),
-    h('div', { class: 'row' }, h('span', { class: 'k' }, 'الرصيد المتبقي'), h('span', { class: 'num big' }, money(l.balance)))));
-  v.append(h('a', { class: 'btn pri', href: '#/tx/new' }, '+ حركة جديدة'), h('h2', {}, 'كشف الحساب'));
-  const c = h('div', { class: 'card' });
-  if (!mine.length) c.append(h('div', { class: 'empty' }, 'لا توجد حركات.'));
-  for (const t of mine) c.append(h('a', { class: 'item', href: `#/tx/${t.id}` },
-    h('div', {}, h('div', {}, t.description || typeLabel(t.type)), h('div', { class: 'sub' }, [t.date, typeLabel(t.type), pn[t.projectId],
-      txDiscount(t) > 0 ? `خصم ${money(txDiscount(t))}` : ''].filter(Boolean).join(' • '))),
-    h('div', { class: 'num' }, money(txNet(t)))));
-  const picker = docPicker(() => collectStatementDocuments(mine, attachments, items)
-    .map((d) => ({ ...d, caption: [pn[d.projectId], d.caption].filter(Boolean).join(' — ') })));
-  const printDocs = shareKey('print', 'طباعة المستندات', 'PDF', 'طباعة مستندات الطرف المختارة');
-  printDocs.addEventListener('click', () => guard(printDocs, async () => {
-    const docs = picker.selected();
-    if (!docs.length) throw new Error('اختر مستندًا واحدًا على الأقل');
-    const blob = await partyInvoicesPdfBlob(p.name, docs);
-    const url = URL.createObjectURL(blob);
-    if (!window.open(url, '_blank')) downloadBlob(blob, `مستندات-${p.name}.pdf`);
-  }));
-  v.append(c, h('div', { class: 'share-keys' }, printDocs), picker.el,
-    h('a', { class: 'btn', href: `#/party-form/${p.id}` }, '✏️ تعديل اسم الطرف وبياناته'));
+    h('div', { class: 'row' }, h('span', { class: 'k' }, 'حساب الطرف'), h('span', {}, 'منفصل داخل كل مشروع'))));
+  v.append(h('a', { class: 'btn pri', href: '#/tx/new' }, '+ حركة جديدة'));
+  // قسم مستقل لكل مشروع: مستحق ومدفوع ورصيد وحركات ومستندات المشروع
+  // وحده، بلا أي إجمالي يجمع مشروعين. Elshall Office وحده الجاري المشترك.
+  const projectIds = [...new Set(mine.map((t) => t.projectId))];
+  if (!projectIds.length) v.append(h('div', { class: 'empty' }, 'لا توجد حركات.'));
+  for (const projectId of projectIds) {
+    const project = projects.find((x) => x.id === projectId);
+    const rows = mine.filter((t) => t.projectId === projectId);
+    const l = partyLedger(rows, p.id);
+    v.append(h('h2', {}, project?.name || 'مشروع'));
+    const c = h('div', { class: 'card' },
+      h('div', { class: 'row' }, h('span', { class: 'k' }, 'مستحقات المشروع'), h('span', { class: 'num' }, money(l.due))),
+      h('div', { class: 'row' }, h('span', { class: 'k' }, 'مدفوعات المشروع'), h('span', { class: 'num' }, money(l.paid))),
+      h('div', { class: 'row' }, h('span', { class: 'k' }, 'رصيد المشروع'), h('span', { class: 'num big' }, money(l.balance))));
+    for (const t of rows) c.append(h('a', { class: 'item', href: `#/tx/${t.id}` },
+      h('div', {}, h('div', {}, t.description || typeLabel(t.type)),
+        h('div', { class: 'sub' }, [t.date, typeLabel(t.type),
+          txDiscount(t) > 0 ? `خصم ${money(txDiscount(t))}` : ''].filter(Boolean).join(' • '))),
+      h('div', { class: 'num' }, money(txNet(t)))));
+    const picker = docPicker(() => collectStatementDocuments(rows, attachments, items));
+    const printDocs = shareKey('print', 'طباعة مستندات المشروع', 'PDF', `طباعة مستندات ${project?.name || 'المشروع'}`);
+    printDocs.addEventListener('click', () => guard(printDocs, async () => {
+      const docs = picker.selected();
+      if (!docs.length) throw new Error('اختر مستندًا واحدًا على الأقل');
+      const blob = await partyInvoicesPdfBlob(`${p.name} — ${project?.name || ''}`, docs);
+      const url = URL.createObjectURL(blob);
+      if (!window.open(url, '_blank')) downloadBlob(blob, `مستندات-${p.name}-${project?.name || ''}.pdf`);
+    }));
+    v.append(c, h('div', { class: 'share-keys' }, printDocs), picker.el);
+  }
+  v.append(h('a', { class: 'btn', href: `#/party-form/${p.id}` }, '✏️ تعديل اسم الطرف وبياناته'));
   return { title: p.name, view: v };
 });
 
@@ -2416,7 +2554,7 @@ setupVersionBadge();
     repo = new Repo(adapter);
     await repo.init();
     // أي تغيير حقيقي في البيانات يجدول نسخة Drive (بعد 15 ثانية، وبصمة تمنع التكرار).
-    for (const m of ['put', 'deleteEmptyItem', 'approveStatement', 'restore']) {
+    for (const m of ['put', 'deleteEmptyItem', 'deleteProject', 'restoreDeletedProject', 'archiveProject', 'restoreProject', 'unarchive', 'approveStatement', 'restore']) {
       const orig = repo[m].bind(repo);
       repo[m] = async (...a) => { const r = await orig(...a); driveSchedule(); return r; };
     }

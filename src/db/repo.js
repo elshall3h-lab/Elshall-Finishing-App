@@ -89,11 +89,117 @@ export class Repo {
     return after;
   }
 
-  // لا حذف نهائي: أرشفة فقط.
+  // حذف الحركة من الواجهة أرشفة آمنة: تخرج من الحسابات وتبقى قابلة
+  // للتراجع والاسترجاع، فلا تضيع بيانات ولا مرفقات بخطأ لمس.
   async archive(storeName, id) {
     const before = await this.a.get(storeName, id);
     if (!before) throw new Error('السجل غير موجود');
-    return this.put(storeName, { ...before, archived: true });
+    return this.put(storeName, { ...before, archived: true, archivedAt: this.now() });
+  }
+
+  async unarchive(storeName, id) {
+    const before = await this.a.get(storeName, id);
+    if (!before) throw new Error('السجل غير موجود');
+    const { archivedAt, ...rest } = before;
+    return this.put(storeName, { ...rest, archived: false });
+  }
+
+  // أرقام الكشوف المقفولة التي دخلتها الحركة فعلًا في لقطاتها.
+  async transactionLockedRevisions(id) {
+    const tx = await this.a.get('transactions', id);
+    if (!tx) return [];
+    const statements = await this.a.list('statements');
+    return statements
+      .filter((s) => s.projectId === tx.projectId && s.kind === 'final'
+        && (s.lines || []).some((line) => line.id === id))
+      .map((s) => s.revision)
+      .sort((a, b) => a - b);
+  }
+
+  async archiveProject(id, confirmed) {
+    if (!confirmed) throw new Error('يلزم تأكيد المستخدم قبل أرشفة المشروع');
+    const project = await this.a.get('projects', id);
+    if (!project) throw new Error('المشروع غير موجود');
+    return this.put('projects', {
+      ...project,
+      archived: true,
+      archivedAt: this.now(),
+      statusBeforeArchive: project.status === 'archived' ? 'active' : (project.status || 'active'),
+      status: 'archived',
+    });
+  }
+
+  async restoreProject(id) {
+    const project = await this.a.get('projects', id);
+    if (!project) throw new Error('المشروع غير موجود');
+    const { archivedAt, statusBeforeArchive, ...rest } = project;
+    return this.put('projects', {
+      ...rest,
+      archived: false,
+      status: statusBeforeArchive && statusBeforeArchive !== 'archived' ? statusBeforeArchive : 'active',
+    });
+  }
+
+  // حذف نهائي للمشروع الفارغ أو غير المكتمل فقط (قرار محمد 29 ديسمبر):
+  // لا كشف مقفول وحالته ليست «منتهٍ». المكتمل أو المقفول أرشفة فقط.
+  // نسخة الأمان تُنتظر قبل الحذف، وحزمة التراجع تحمل المشروع وروابطه.
+  async projectDeleteState(id) {
+    const project = await this.a.get('projects', id);
+    if (!project) return null;
+    const [txs, atts, statements, estimates, fees] = await Promise.all([
+      this.a.list('transactions'), this.a.list('attachments'), this.a.list('statements'),
+      this.a.list('estimates'), this.a.list('feeSettings'),
+    ]);
+    const linked = {
+      transactions: txs.filter((t) => t.projectId === id),
+      attachments: atts.filter((a) => a.projectId === id),
+      statements: statements.filter((s) => s.projectId === id),
+      estimates: estimates.filter((e) => e.projectId === id),
+      feeSettings: fees.filter((f) => f.projectId === id),
+    };
+    const locked = linked.statements.some((s) => s.kind === 'final');
+    const complete = project.status === 'done' || project.statusBeforeArchive === 'done';
+    const empty = !linked.transactions.length && !linked.attachments.length
+      && !linked.statements.length && !linked.estimates.length && !linked.feeSettings.length;
+    return { project, linked, locked, complete, empty, canDelete: !locked && !complete };
+  }
+
+  async deleteProject(id, confirmed, { onSafety = null } = {}) {
+    if (!confirmed) throw new Error('يلزم تأكيد المستخدم قبل حذف المشروع');
+    const state = await this.projectDeleteState(id);
+    if (!state) throw new Error('المشروع غير موجود');
+    if (state.locked) throw new Error('لا يمكن حذف مشروع له كشف مقفول نهائيًا. أرشفه فقط وبياناته محفوظة.');
+    if (state.complete) throw new Error('لا يمكن حذف مشروع مكتمل نهائيًا. أرشفه فقط وبياناته محفوظة.');
+    const safety = await this.exportAll();
+    if (onSafety) await onSafety(safety);
+    else await this.backup('before-delete-project');
+    const bundle = {
+      project: state.project,
+      transactions: state.linked.transactions,
+      attachments: state.linked.attachments,
+      estimates: state.linked.estimates,
+      feeSettings: state.linked.feeSettings,
+    };
+    for (const [store, rows] of Object.entries(bundle)) {
+      if (store === 'project') continue;
+      for (const row of rows) await this.a.delete(store, row.id);
+    }
+    await this.a.delete('projects', id);
+    await this._audit('projects', id, state.empty ? 'delete-empty' : 'delete-incomplete', state.project, null);
+    return bundle;
+  }
+
+  // تراجع فوري عن حذف مشروع غير مكتمل: يعيد المشروع وحركاته ومرفقاته
+  // وتقديراته وإعدادات أتعابه كما كانت، بلا كشوف مقفولة أصلًا في الحزمة.
+  async restoreDeletedProject(bundle) {
+    if (!bundle?.project?.id) throw new Error('حزمة التراجع غير صالحة');
+    if (await this.a.get('projects', bundle.project.id)) return bundle.project;
+    await this.a.put('projects', bundle.project);
+    for (const store of ['transactions', 'attachments', 'estimates', 'feeSettings']) {
+      for (const row of bundle[store] || []) await this.a.put(store, row);
+    }
+    await this._audit('projects', bundle.project.id, 'undo-delete', null, bundle.project);
+    return bundle.project;
   }
 
   // حذف بوابة/بند فاضي فقط (اسم اتكتب غلط مثلًا). أي حركة مرتبطة،
